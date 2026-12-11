@@ -129,7 +129,9 @@ function parsePathToRoute(pathname: string, search = ''): AppRoute {
   if (clean.startsWith('/read/')) {
     const parts = clean.slice(6).split('/');
     const slug = decodeURIComponent(parts[0] || '');
-    const chapterNumber = Math.max(1, Number(parts[1] || '1') || 1);
+    const rawChapterPart = decodeURIComponent(parts[1] || '1').trim();
+    const match = rawChapterPart.match(/^(?:chapter-)?(\d+)$/i);
+    const chapterNumber = Math.max(1, Number(match ? match[1] : rawChapterPart) || 1);
     if (slug) return { view: 'read', slug, chapterNumber };
   }
   return { view: 'home', page };
@@ -150,7 +152,7 @@ function routeToPath(route: AppRoute): string {
     case 'novel':
       return `/novel/${encodeURIComponent(route.slug)}`;
     case 'read':
-      return `/read/${encodeURIComponent(route.slug)}/${route.chapterNumber}`;
+      return `/read/${encodeURIComponent(route.slug)}/chapter-${route.chapterNumber}`;
     default:
       return route.page && route.page > 1 ? `/?page=${route.page}` : '/';
   }
@@ -208,9 +210,9 @@ export default function App() {
   const [selectedGenre, setSelectedGenre] = useState('all');
   const [selectedStatus, setSelectedStatus] = useState('All');
 
-  // Ensure initial homepage or directory URL displays ?page=1
+  // Normalize initial homepage, directory, or legacy chapter URL
   useEffect(() => {
-    if (route.view === 'home' || route.view === 'directory') {
+    if (route.view === 'home' || route.view === 'directory' || route.view === 'read') {
       const expected = routeToPath(route);
       const current = `${window.location.pathname}${window.location.search}`;
       if (current !== expected) {
@@ -467,7 +469,7 @@ export default function App() {
             '@type': 'Article',
             headline: `${novel.title} Chapter ${route.chapterNumber}${chTitle}`,
             isPartOf: { '@type': 'Book', name: novel.title },
-            url: `${origin}/read/${encodeURIComponent(novel.slug)}/${route.chapterNumber}`,
+            url: `${origin}/read/${encodeURIComponent(novel.slug)}/chapter-${route.chapterNumber}`,
           },
         };
       }

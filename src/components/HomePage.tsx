@@ -184,6 +184,12 @@ export function HomePage({
     return map;
   }, [history]);
 
+  const novelById = useMemo(() => {
+    const map = new Map<string, NovelWithMeta>();
+    novels.forEach((n) => map.set(n.id, n));
+    return map;
+  }, [novels]);
+
   const renderNovelRow = (novel: NovelWithMeta) => {
     const hist = historyByNovel.get(novel.id);
     const twoLatestChapters = novel.latestChapters.slice(0, 2);
@@ -735,47 +741,76 @@ export function HomePage({
               </p>
             ) : (
               <div className="space-y-3">
-                {history.slice(0, 3).map((item) => (
-                  <button
-                    key={item.novelId}
-                    type="button"
-                    onClick={() =>
-                      onNavigate({
-                        view: 'read',
-                        slug: item.novelSlug,
-                        chapterNumber: item.chapterNumber,
-                      })
-                    }
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-slate-100 p-2.5 text-left transition-colors hover:border-indigo-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:border-indigo-900 dark:hover:bg-slate-800/60"
-                  >
-                    <CoverArt
-                      src={item.coverUrl}
-                      title={item.novelTitle}
-                      accent={item.coverAccent}
-                      compact
-                      className="h-14 w-10 shrink-0 rounded"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                        {item.novelTitle}
-                      </p>
-                      <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                        Ch. {item.chapterNumber} · {item.chapterTitle}
-                      </p>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                          <div
-                            className="h-full rounded-full bg-indigo-600 dark:bg-indigo-400"
-                            style={{ width: `${item.scrollPercentage}%` }}
-                          />
+                {history.slice(0, 3).map((item) => {
+                  const matchedNovel = novelById.get(item.novelId);
+                  const highestLatest = matchedNovel?.latestChapters?.length
+                    ? Math.max(...matchedNovel.latestChapters.map((c) => c.number))
+                    : 0;
+                  const totalChapters = Math.max(
+                    matchedNovel?.chapterCount || 0,
+                    highestLatest,
+                    item.chapterNumber || 1
+                  );
+                  const currentChapter = Math.max(0, item.chapterNumber || 0);
+                  const readPct =
+                    currentChapter >= totalChapters
+                      ? 100
+                      : Math.min(
+                          99,
+                          Math.max(0, Math.round((currentChapter / totalChapters) * 100))
+                        );
+                  const remainingPct = Math.max(0, 100 - readPct);
+
+                  return (
+                    <button
+                      key={item.novelId}
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          view: 'read',
+                          slug: item.novelSlug,
+                          chapterNumber: item.chapterNumber,
+                        })
+                      }
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-lg border border-slate-100 p-2.5 text-left transition-colors hover:border-indigo-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:border-indigo-900 dark:hover:bg-slate-800/60"
+                    >
+                      <CoverArt
+                        src={item.coverUrl}
+                        title={item.novelTitle}
+                        accent={item.coverAccent}
+                        compact
+                        className="h-14 w-10 shrink-0 rounded"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                          {item.novelTitle}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          Ch. {item.chapterNumber} · {item.chapterTitle}
+                        </p>
+                        <div
+                          className="mt-1.5 flex items-center gap-2"
+                          title={`Ch. ${currentChapter}/${totalChapters} (${readPct}% · ${remainingPct}% ${language === 'id' ? 'lagi' : 'left'})`}
+                        >
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                            <div
+                              className="h-full rounded-full bg-indigo-600 transition-[width] duration-200 dark:bg-indigo-400"
+                              style={{ width: `${readPct}%` }}
+                            />
+                          </div>
+                          <span className="shrink-0 font-mono text-[10px] font-semibold text-slate-600 tabular-nums dark:text-slate-300">
+                            {readPct}%
+                            {remainingPct > 0 && (
+                              <span className="ml-1 font-normal text-slate-400 dark:text-slate-400">
+                                · {remainingPct}% {language === 'id' ? 'lagi' : 'left'}
+                              </span>
+                            )}
+                          </span>
                         </div>
-                        <span className="font-mono text-[10px] font-semibold text-slate-600 tabular-nums dark:text-slate-300">
-                          {item.scrollPercentage}%
-                        </span>
                       </div>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

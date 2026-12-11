@@ -3877,7 +3877,7 @@ async function startServer() {
 
       for (const ch of published) {
         urls.push({
-          loc: `${baseUrl}/read/${encodeURIComponent(novel.slug)}/${ch.number}`,
+          loc: `${baseUrl}/read/${encodeURIComponent(novel.slug)}/chapter-${ch.number}`,
           lastmod: ch.publishedAt.slice(0, 10),
           changefreq: 'weekly',
           priority: '0.6',
