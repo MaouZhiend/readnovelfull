@@ -1,0 +1,166 @@
+name: readnovel CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch: # Memungkinkan Anda menjalankan deploy manual dari tab Actions di GitHub
+
+concurrency:
+  group: deploy-readnovel-production
+  cancel-in-progress: false # Jangan batalkan deploy yang sedang berjalan agar state VPS tetap konsisten
+
+jobs:
+  ci-build:
+    name: 1. CI — Lint & Build Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Install Dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: TypeScript Type Check (CI)
+        run: npm run lint
+
+      - name: Build Frontend Production (Vite)
+        run: npm run build
+
+      - name: Kemas Artifact Rilis
+        run: |
+          mkdir -p release-bundle
+          cp -r dist server server.ts package.json index.html vite.config.ts tsconfig.json release-bundle/
+          [ -f metadata.json ] && cp metadata.json release-bundle/ || true
+          [ -d public ] && cp -r public release-bundle/ || true
+          [ -d src/assets ] && mkdir -p release-bundle/src && cp -r src/assets release-bundle/src/ || true
+          [ -f package-lock.json ] && cp package-lock.json release-bundle/ || true
+          tar -czf readnovel-release.tar.gz -C release-bundle .
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: readnovel-release
+          path: readnovel-release.tar.gz
+          retention-days: 3
+
+  cd-deploy:
+    name: 2. CD — Zero-Downtime SSH Deploy & Healthcheck
+    needs: ci-build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Build Artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: readnovel-release
+
+      - name: Siapkan SSH Agent
+        uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.VPS_SSH_KEY }}
+
+      - name: Tambahkan VPS ke known_hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -p "${{ secrets.VPS_PORT || '22' }}" -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Kirim Paket Rilis ke VPS via SCP
+        run: |
+          SHORT_RELEASE="${GITHUB_RUN_NUMBER}-$(echo ${GITHUB_SHA} | cut -c1-7)"
+          echo "SHORT_RELEASE=$SHORT_RELEASE" >> $GITHUB_ENV
+          scp -P "${{ secrets.VPS_PORT || '22' }}" readnovel-release.tar.gz "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/tmp/readnovel-${SHORT_RELEASE}.tar.gz"
+
+      - name: Ekstrak, Hubungkan Shared Data, Switch Symlink & Healthcheck (Auto-Rollback)
+        run: |
+          ssh -p "${{ secrets.VPS_PORT || '22' }}" "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" bash -s << 'ENDSSH'
+          set -euo pipefail
+
+          BASE_DIR="/var/www/readnovel"
+          RELEASE_NAME="${{ env.SHORT_RELEASE }}"
+          RELEASE_DIR="${BASE_DIR}/releases/${RELEASE_NAME}"
+          SHARED_DIR="${BASE_DIR}/shared"
+          ARCHIVE="/tmp/readnovel-${RELEASE_NAME}.tar.gz"
+          PREV_RELEASE=""
+
+          if [ -L "${BASE_DIR}/current" ]; then
+            PREV_RELEASE="$(readlink -f "${BASE_DIR}/current")"
+          fi
+
+          echo "==> 1. Menyiapkan direktori rilis: ${RELEASE_DIR}"
+          mkdir -p "${RELEASE_DIR}"
+          tar -xzf "${ARCHIVE}" -C "${RELEASE_DIR}"
+          rm -f "${ARCHIVE}"
+
+          echo "==> 2. Install dependency runtime di folder rilis baru"
+          cd "${RELEASE_DIR}"
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
+
+          echo "==> 3. Menghubungkan shared .env dan shared data (SQLite + uploads)"
+          ln -sfn "${SHARED_DIR}/.env" "${RELEASE_DIR}/.env"
+          rm -rf "${RELEASE_DIR}/data"
+          ln -sfn "${SHARED_DIR}/data" "${RELEASE_DIR}/data"
+
+          echo "==> 4. Backup otomatis database SQLite sebelum switch versi"
+          if [ -f "${SHARED_DIR}/data/readnovel.db" ]; then
+            sqlite3 "${SHARED_DIR}/data/readnovel.db" ".backup '${BASE_DIR}/backups/readnovel-${RELEASE_NAME}.db'" || \
+            cp "${SHARED_DIR}/data/readnovel.db" "${BASE_DIR}/backups/readnovel-${RELEASE_NAME}.db"
+            # Simpan maksimal 10 backup DB terbaru
+            ls -1t "${BASE_DIR}/backups"/readnovel-*.db 2>/dev/null | tail -n +11 | xargs -r rm -f
+          fi
+
+          rollback_release() {
+            echo "!!! Deploy gagal healthcheck! Menjalankan AUTO-ROLLBACK..."
+            if [ -n "${PREV_RELEASE}" ] && [ -d "${PREV_RELEASE}" ]; then
+              ln -sfn "${PREV_RELEASE}" "${BASE_DIR}/current_tmp"
+              mv -Tf "${BASE_DIR}/current_tmp" "${BASE_DIR}/current"
+              cd "${BASE_DIR}/current"
+              pm2 startOrRestart "${SHARED_DIR}/ecosystem.config.cjs" --update-env
+              pm2 save
+              echo "==> Rollback otomatis selesai ke: ${PREV_RELEASE}"
+            fi
+            exit 1
+          }
+
+          echo "==> 5. Atomic symlink switch ke versi baru"
+          ln -sfn "${RELEASE_DIR}" "${BASE_DIR}/current_tmp"
+          mv -Tf "${BASE_DIR}/current_tmp" "${BASE_DIR}/current"
+
+          echo "==> 6. Restart PM2 dengan Zero-Downtime minimal"
+          cd "${BASE_DIR}/current"
+          pm2 startOrRestart "${SHARED_DIR}/ecosystem.config.cjs" --update-env
+          pm2 save
+
+          echo "==> 7. Menunggu aplikasi siap & menjalankan Healthcheck..."
+          HEALTH_OK=0
+          for i in $(seq 1 15); do
+            if curl -fsS "http://127.0.0.1:3005/api/bootstrap" >/dev/null 2>&1; then
+              HEALTH_OK=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "${HEALTH_OK}" -ne 1 ]; then
+            pm2 logs readnovel --lines 30 --nostream || true
+            rollback_release
+          fi
+
+          echo "==> 8. Membersihkan rilis lama (menyisakan 5 versi terakhir untuk rollback)"
+          ls -1dt "${BASE_DIR}/releases"/* 2>/dev/null | tail -n +6 | xargs -r rm -rf
+
+          echo "==> DEPLOY SUKSES: Rilis ${RELEASE_NAME} aktif!"
+          ENDSSH
