@@ -102,14 +102,144 @@ export interface DatabaseSchema {
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CHAPTERS_DIR = path.join(DATA_DIR, 'chapters');
+const TRANSLATIONS_DIR = path.join(DATA_DIR, 'translations');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
 const MAX_SHARD_CACHE = 48;
 const chapterShardCache = new Map<string, Record<string, string[]>>();
 
+export interface StoredChapterTranslation {
+  translatedTitle: string;
+  content: string[];
+  targetLanguage: string;
+  contentHash: string;
+  updatedAt: string;
+}
+
+const MAX_TRANSLATION_SHARD_CACHE = 48;
+const translationShardCache = new Map<string, Record<string, StoredChapterTranslation>>();
+
 function getChapterShardPath(novelId: string): string {
   const safeId = novelId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return path.join(CHAPTERS_DIR, `${safeId}.json`);
+}
+
+function getTranslationShardPath(novelId: string): string {
+  const safeId = novelId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(TRANSLATIONS_DIR, `${safeId}.json`);
+}
+
+function readNovelTranslationShard(novelId: string): Record<string, StoredChapterTranslation> {
+  const cached = translationShardCache.get(novelId);
+  if (cached) {
+    translationShardCache.delete(novelId);
+    translationShardCache.set(novelId, cached);
+    return cached;
+  }
+
+  let data: Record<string, StoredChapterTranslation> = {};
+  const shardPath = getTranslationShardPath(novelId);
+  if (fs.existsSync(shardPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(shardPath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, StoredChapterTranslation>;
+      }
+    } catch {
+      data = {};
+    }
+  }
+
+  if (translationShardCache.size >= MAX_TRANSLATION_SHARD_CACHE) {
+    const oldest = translationShardCache.keys().next().value;
+    if (oldest) translationShardCache.delete(oldest);
+  }
+  translationShardCache.set(novelId, data);
+  return data;
+}
+
+function writeNovelTranslationShard(
+  novelId: string,
+  data: Record<string, StoredChapterTranslation>
+): void {
+  if (!fs.existsSync(TRANSLATIONS_DIR)) {
+    fs.mkdirSync(TRANSLATIONS_DIR, { recursive: true });
+  }
+  if (translationShardCache.size >= MAX_TRANSLATION_SHARD_CACHE && !translationShardCache.has(novelId)) {
+    const oldest = translationShardCache.keys().next().value;
+    if (oldest) translationShardCache.delete(oldest);
+  }
+  translationShardCache.set(novelId, data);
+
+  const shardPath = getTranslationShardPath(novelId);
+  const tmpPath = `${shardPath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
+  fs.renameSync(tmpPath, shardPath);
+}
+
+export function getCachedChapterTranslation(
+  novelId: string,
+  chapterId: string,
+  targetLanguage: string,
+  contentHash: string
+): StoredChapterTranslation | null {
+  const shard = readNovelTranslationShard(novelId);
+  const entry = shard[`${chapterId}:${targetLanguage}`];
+  if (
+    entry &&
+    entry.contentHash === contentHash &&
+    Array.isArray(entry.content) &&
+    entry.content.length > 0
+  ) {
+    return entry;
+  }
+  return null;
+}
+
+export function saveChapterTranslation(
+  novelId: string,
+  chapterId: string,
+  targetLanguage: string,
+  contentHash: string,
+  translatedTitle: string,
+  content: string[]
+): void {
+  const shard = readNovelTranslationShard(novelId);
+  shard[`${chapterId}:${targetLanguage}`] = {
+    translatedTitle,
+    content,
+    targetLanguage,
+    contentHash,
+    updatedAt: new Date().toISOString(),
+  };
+  writeNovelTranslationShard(novelId, shard);
+}
+
+export function deleteChapterTranslations(novelId: string, chapterId: string): void {
+  const shard = readNovelTranslationShard(novelId);
+  const prefix = `${chapterId}:`;
+  let changed = false;
+  for (const key of Object.keys(shard)) {
+    if (key.startsWith(prefix)) {
+      delete shard[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeNovelTranslationShard(novelId, shard);
+  }
+}
+
+export function deleteAllNovelTranslations(novelId: string): void {
+  translationShardCache.delete(novelId);
+  const shardPath = getTranslationShardPath(novelId);
+  if (fs.existsSync(shardPath)) {
+    try {
+      fs.unlinkSync(shardPath);
+    } catch {
+      // Ignore unlink failure
+    }
+  }
 }
 
 function readNovelChapterShard(novelId: string): Record<string, string[]> {

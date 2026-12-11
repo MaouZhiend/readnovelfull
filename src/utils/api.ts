@@ -594,8 +594,138 @@ export const api = {
     }>(`/api/chapters/${encodeURIComponent(id)}/translate`, {
       method: 'POST',
       preferAnyToken: true,
-      body: JSON.stringify({ targetLanguage }),
+      body: JSON.stringify({ targetLanguage, stream: false }),
     });
+  },
+
+  async translateChapterStream(
+    id: string,
+    targetLanguage: string,
+    callbacks: {
+      signal?: AbortSignal;
+      onMeta?: (info: { totalParagraphs: number; cached: boolean }) => void;
+      onPatch?: (patch: {
+        translatedTitle?: string;
+        items?: Array<{ index: number; text: string }>;
+        completed?: number;
+        total?: number;
+      }) => void;
+    }
+  ): Promise<{
+    translatedTitle: string;
+    content: string[];
+    targetLanguage: string;
+    cached?: boolean;
+  }> {
+    const token = userAccessToken || adminAccessToken;
+    const res = await fetch(`/api/chapters/${encodeURIComponent(id)}/translate`, {
+      method: 'POST',
+      credentials: 'include',
+      signal: callbacks.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Auth-Scope': 'any',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ targetLanguage, stream: true }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok) {
+      let message = `Request failed (${res.status})`;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) message = errJson.error;
+      } catch {
+        // Ignore invalid error JSON
+      }
+      throw new Error(message);
+    }
+
+    if (!contentType.includes('application/x-ndjson') || !res.body) {
+      return (await res.json()) as {
+        translatedTitle: string;
+        content: string[];
+        targetLanguage: string;
+        cached?: boolean;
+      };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let lineBuffer = '';
+    let finalResult: {
+      translatedTitle: string;
+      content: string[];
+      targetLanguage: string;
+      cached?: boolean;
+    } | null = null;
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const evt = JSON.parse(trimmed) as {
+        type: 'meta' | 'patch' | 'done' | 'error';
+        totalParagraphs?: number;
+        cached?: boolean;
+        translatedTitle?: string;
+        items?: Array<{ index: number; text: string }>;
+        completed?: number;
+        total?: number;
+        content?: string[];
+        targetLanguage?: string;
+        error?: string;
+      };
+
+      if (evt.type === 'meta') {
+        callbacks.onMeta?.({
+          totalParagraphs: evt.totalParagraphs || 0,
+          cached: Boolean(evt.cached),
+        });
+      } else if (evt.type === 'patch') {
+        callbacks.onPatch?.({
+          translatedTitle: evt.translatedTitle,
+          items: evt.items,
+          completed: evt.completed,
+          total: evt.total,
+        });
+      } else if (evt.type === 'error') {
+        throw new Error(evt.error || 'Gagal menerjemahkan chapter.');
+      } else if (evt.type === 'done') {
+        finalResult = {
+          translatedTitle: evt.translatedTitle || '',
+          content: Array.isArray(evt.content) ? evt.content : [],
+          targetLanguage: evt.targetLanguage || targetLanguage,
+          cached: Boolean(evt.cached),
+        };
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        lineBuffer += decoder.decode(value, { stream: true });
+        let nlIdx = lineBuffer.indexOf('\n');
+        while (nlIdx !== -1) {
+          const line = lineBuffer.slice(0, nlIdx);
+          lineBuffer = lineBuffer.slice(nlIdx + 1);
+          handleLine(line);
+          nlIdx = lineBuffer.indexOf('\n');
+        }
+      }
+      if (lineBuffer.trim()) {
+        handleLine(lineBuffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (!finalResult) {
+      throw new Error('Aliran terjemahan terputus sebelum selesai. Silakan coba lagi.');
+    }
+    return finalResult;
   },
 
   createChapter(

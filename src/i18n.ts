@@ -94,6 +94,8 @@ export const translations = {
       showOriginal: 'Show Original',
       showTranslated: 'Show Translation',
       translatedBadge: 'Translated',
+      retryTranslate: 'Retry',
+      cancelTranslate: 'Cancel',
     },
     account: {
       title: 'User Account',
@@ -232,6 +234,8 @@ export const translations = {
       showOriginal: 'Tampilkan Asli',
       showTranslated: 'Lihat Terjemahan',
       translatedBadge: 'Diterjemahkan',
+      retryTranslate: 'Coba Lagi',
+      cancelTranslate: 'Batal',
     },
     account: {
       title: 'Halaman User',

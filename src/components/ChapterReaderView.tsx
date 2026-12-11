@@ -91,9 +91,19 @@ export function ChapterReaderView({
   const [translationsByLang, setTranslationsByLang] = useState<
     Record<string, { translatedTitle: string; content: string[]; targetLanguage: string }>
   >({});
+  const [partialTranslation, setPartialTranslation] = useState<{
+    translatedTitle: string;
+    content: string[];
+    targetLanguage: string;
+  } | null>(null);
+  const [translateProgress, setTranslateProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
   const [showTranslated, setShowTranslated] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState('');
+  const translateAbortRef = useRef<AbortController | null>(null);
 
   // Scrolling History State
   const [scrollPct, setScrollPct] = useState(0);
@@ -115,12 +125,23 @@ export function ChapterReaderView({
   }, [resolvedDefaultTranslateLang, manualLangPicked]);
 
   useEffect(() => {
+    translateAbortRef.current?.abort();
+    translateAbortRef.current = null;
     setTranslationsByLang({});
+    setPartialTranslation(null);
+    setTranslateProgress(null);
+    setTranslating(false);
     setShowTranslated(false);
     setTranslateError('');
     setManualLangPicked(false);
     setTargetTranslateLang(resolvedDefaultTranslateLang);
   }, [slug, chapterNumber]);
+
+  useEffect(() => {
+    return () => {
+      translateAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -296,14 +317,27 @@ export function ChapterReaderView({
     );
   }
 
-  const activeTranslation = translationsByLang[targetTranslateLang];
+  const activeTranslation =
+    translationsByLang[targetTranslateLang] ||
+    (partialTranslation?.targetLanguage === targetTranslateLang ? partialTranslation : undefined);
   const isDisplayingTranslation = Boolean(showTranslated && activeTranslation);
   const displayedTitle = isDisplayingTranslation
-    ? activeTranslation.translatedTitle
+    ? activeTranslation!.translatedTitle
     : chapter.title;
   const displayedParagraphs = isDisplayingTranslation
-    ? activeTranslation.content
+    ? activeTranslation!.content
     : chapter.content;
+
+  function handleCancelTranslate() {
+    translateAbortRef.current?.abort();
+    translateAbortRef.current = null;
+    setTranslating(false);
+    setPartialTranslation(null);
+    setTranslateProgress(null);
+    if (!translationsByLang[targetTranslateLang]) {
+      setShowTranslated(false);
+    }
+  }
 
   async function handleTranslateChapter(langOverride?: string) {
     if (!chapter) return;
@@ -315,9 +349,59 @@ export function ChapterReaderView({
       return;
     }
 
+    translateAbortRef.current?.abort();
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+
     setTranslating(true);
+    setTranslateProgress({ completed: 0, total: chapter.content.length });
+    setPartialTranslation({
+      translatedTitle: chapter.title,
+      content: [...chapter.content],
+      targetLanguage: chosenLang,
+    });
+
     try {
-      const res = await api.translateChapter(chapter.id, chosenLang);
+      const res = await api.translateChapterStream(chapter.id, chosenLang, {
+        signal: controller.signal,
+        onMeta: (info) => {
+          if (!info.cached && info.totalParagraphs > 0) {
+            setTranslateProgress({ completed: 0, total: info.totalParagraphs });
+          }
+        },
+        onPatch: (patch) => {
+          setShowTranslated(true);
+          setPartialTranslation((prev) => {
+            const base =
+              prev && prev.targetLanguage === chosenLang
+                ? prev
+                : {
+                    translatedTitle: chapter.title,
+                    content: [...chapter.content],
+                    targetLanguage: chosenLang,
+                  };
+            const nextContent =
+              patch.items && patch.items.length > 0 ? [...base.content] : base.content;
+            if (patch.items) {
+              for (const item of patch.items) {
+                if (item.index >= 0 && item.index < nextContent.length) {
+                  nextContent[item.index] = item.text;
+                }
+              }
+            }
+            return {
+              translatedTitle: patch.translatedTitle || base.translatedTitle,
+              content: nextContent,
+              targetLanguage: chosenLang,
+            };
+          });
+          if (typeof patch.completed === 'number' && typeof patch.total === 'number') {
+            setTranslateProgress({ completed: patch.completed, total: patch.total });
+          }
+        },
+      });
+
+      if (controller.signal.aborted) return;
       setTranslationsByLang((prev) => ({
         ...prev,
         [chosenLang]: {
@@ -326,13 +410,24 @@ export function ChapterReaderView({
           targetLanguage: res.targetLanguage,
         },
       }));
+      setPartialTranslation(null);
+      setTranslateProgress(null);
       setShowTranslated(true);
     } catch (err) {
+      if (controller.signal.aborted) return;
+      setPartialTranslation(null);
+      setTranslateProgress(null);
+      if (!translationsByLang[chosenLang]) {
+        setShowTranslated(false);
+      }
       setTranslateError(
         err instanceof Error ? err.message : 'Gagal menerjemahkan chapter.'
       );
     } finally {
-      setTranslating(false);
+      if (translateAbortRef.current === controller) {
+        translateAbortRef.current = null;
+        setTranslating(false);
+      }
     }
   }
 
@@ -614,6 +709,7 @@ export function ChapterReaderView({
                 disabled={translating}
                 onChange={(e) => {
                   const next = e.target.value;
+                  setTranslateError('');
                   setManualLangPicked(true);
                   setTargetTranslateLang(next);
                   if (showTranslated && !translationsByLang[next]) {
@@ -633,7 +729,23 @@ export function ChapterReaderView({
                 ))}
               </select>
 
-              {activeTranslation ? (
+              {translating ? (
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600/90 px-3.5 text-xs font-semibold text-white">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {translateProgress && translateProgress.total > 0
+                      ? `${t.reader.translatingBtn} (${translateProgress.completed}/${translateProgress.total})`
+                      : t.reader.translatingBtn}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelTranslate}
+                    className="inline-flex h-9 cursor-pointer items-center rounded-lg border border-current/20 px-2.5 text-xs font-medium hover:bg-current/5"
+                  >
+                    {t.reader.cancelTranslate}
+                  </button>
+                </div>
+              ) : translationsByLang[targetTranslateLang] ? (
                 <button
                   type="button"
                   onClick={() => setShowTranslated((prev) => !prev)}
@@ -649,21 +761,25 @@ export function ChapterReaderView({
                   onClick={() => void handleTranslateChapter()}
                   className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
-                  {translating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Languages className="h-3.5 w-3.5" />
-                  )}
-                  {translating ? t.reader.translatingBtn : t.reader.translateBtn}
+                  <Languages className="h-3.5 w-3.5" />
+                  {t.reader.translateBtn}
                 </button>
               )}
             </div>
           </div>
 
           {translateError && (
-            <p className="mt-2.5 rounded-lg border border-rose-300/60 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400">
-              {translateError}
-            </p>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300/60 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400">
+              <span>{translateError}</span>
+              <button
+                type="button"
+                onClick={() => void handleTranslateChapter()}
+                className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose-400/50 px-2 py-0.5 text-[11px] font-semibold hover:bg-rose-500/10"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {t.reader.retryTranslate}
+              </button>
+            </div>
           )}
         </header>
 

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
@@ -36,13 +36,17 @@ import {
 } from './server/scraper.ts';
 import {
   deleteAllNovelChapterContents,
+  deleteAllNovelTranslations,
   deleteChapterContent,
+  deleteChapterTranslations,
   flushPendingDbSave,
+  getCachedChapterTranslation,
   getChapterContent,
   getDb,
   getDayKey,
   isVipActive,
   saveChapterContent,
+  saveChapterTranslation,
   saveDb,
   saveNovelChaptersBatch,
   scheduleSaveDb,
@@ -115,11 +119,6 @@ function getServerCacheStatus(): CacheStatus {
   };
 }
 
-const chapterTranslationCache = new Map<
-  string,
-  { translatedTitle: string; content: string[]; targetLanguage: string }
->();
-
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
@@ -127,6 +126,204 @@ function getGeminiClient(): GoogleGenAI | null {
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+function computeChapterContentHash(title: string, paragraphs: string[]): string {
+  return crypto
+    .createHash('sha1')
+    .update(title)
+    .update('\n---\n')
+    .update(paragraphs.join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+interface TranslateBatchItem {
+  index: number;
+  text: string;
+}
+
+function buildTranslationBatches(paragraphs: string[]): TranslateBatchItem[][] {
+  const totalChars = paragraphs.reduce((sum, p) => sum + p.length, 0);
+  if (paragraphs.length <= 24 && totalChars <= 4200) {
+    return [paragraphs.map((text, index) => ({ index, text }))];
+  }
+
+  const batches: TranslateBatchItem[][] = [];
+  let current: TranslateBatchItem[] = [];
+  let currentChars = 0;
+
+  for (let i = 0; i < paragraphs.length; i++) {
+    const text = paragraphs[i];
+    const isFirstBatch = batches.length === 0;
+    const maxItems = isFirstBatch ? 14 : 24;
+    const maxChars = isFirstBatch ? 2200 : 3800;
+    if (current.length >= maxItems || (current.length > 0 && currentChars + text.length > maxChars)) {
+      batches.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push({ index: i, text });
+    currentChars += text.length;
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
+function classifyGeminiTranslationError(err: unknown): { status: number; message: string; retryable: boolean } {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || /\b400\b/.test(raw)) {
+    return {
+      status: 400,
+      message: 'API key Gemini tidak valid. Periksa kembali GEMINI_API_KEY di Settings > Secrets atau .env server.',
+      retryable: false,
+    };
+  }
+  if (lower.includes('permission_denied') || /\b403\b/.test(raw)) {
+    return {
+      status: 403,
+      message: 'Akses API Gemini ditolak (403). Periksa izin atau status GEMINI_API_KEY di Settings > Secrets.',
+      retryable: false,
+    };
+  }
+  if (lower.includes('generate_content_free_tier_requests') || lower.includes('quota exceeded') || lower.includes('resource_exhausted')) {
+    const isDailyExhausted = lower.includes('perday') || lower.includes('daily') || lower.includes('retrydelay') && !lower.includes('perminute');
+    return {
+      status: 429,
+      message: 'Kuota API terjemahan sedang penuh sementara. Coba lagi sebentar lagi atau tingkatkan kuota GEMINI_API_KEY.',
+      retryable: !isDailyExhausted,
+    };
+  }
+  if (/\b429\b/.test(raw)) {
+    return {
+      status: 429,
+      message: 'Terlalu banyak permintaan terjemahan sekaligus. Silakan tunggu beberapa detik dan coba lagi.',
+      retryable: true,
+    };
+  }
+  if (/\b503\b/.test(raw) || lower.includes('unavailable') || lower.includes('high demand') || /\b500\b/.test(raw) || lower.includes('timeout') || lower.includes('fetch failed')) {
+    return {
+      status: 503,
+      message: 'Server terjemahan sedang padat sementara. Silakan coba lagi dalam beberapa detik.',
+      retryable: true,
+    };
+  }
+  return {
+    status: 502,
+    message: 'Gagal menerjemahkan chapter saat ini. Silakan coba beberapa saat lagi.',
+    retryable: true,
+  };
+}
+
+async function translateBatchStreamed(options: {
+  ai: GoogleGenAI;
+  targetName: string;
+  includeTitle: boolean;
+  chapterTitle: string;
+  items: TranslateBatchItem[];
+  signal?: AbortSignal;
+  onTitle?: (translatedTitle: string) => void;
+  onParagraph?: (index: number, text: string) => void;
+}): Promise<{ translatedTitle?: string; paragraphs: Map<number, string> }> {
+  const { ai, targetName, includeTitle, chapterTitle, items, signal, onTitle, onParagraph } = options;
+  const prompt =
+    (includeTitle ? `[[TITLE]]\n${chapterTitle}\n` : '') +
+    items.map((it) => `[[P${it.index}]]\n${it.text}`).join('\n');
+
+  const systemInstruction =
+    `You are a professional literary webnovel translator. Translate naturally and fluently into ${targetName}, preserving character names, martial/fantasy terminology, tone, and dialogue formatting. ` +
+    `Keep EVERY marker tag (such as ${includeTitle ? '[[TITLE]], ' : ''}[[P0]], [[P1]], etc.) verbatim on its own line immediately before its translated text. Do not merge, skip, or renumber markers. Output ONLY the marker lines and translated text without extra notes.`;
+
+  const maxAttempts = 3;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (signal?.aborted) {
+      throw new Error('Translation aborted');
+    }
+
+    const paragraphs = new Map<number, string>();
+    let resolvedTitle: string | undefined;
+    let buffer = '';
+    let activeTag: { type: 'title' } | { type: 'para'; index: number } | null = null;
+    const markerRegex = /\[\[(TITLE|P(\d+))\]\]\s*/g;
+
+    const flushSegment = (tag: { type: 'title' } | { type: 'para'; index: number }, segment: string) => {
+      const cleaned = segment.replace(/^\s+|\s+$/g, '');
+      if (!cleaned) return;
+      if (tag.type === 'title') {
+        resolvedTitle = cleaned;
+        onTitle?.(cleaned);
+      } else {
+        paragraphs.set(tag.index, cleaned);
+        onParagraph?.(tag.index, cleaned);
+      }
+    };
+
+    try {
+      const stream = await ai.models.generateContentStream({
+        model: 'gemini-3.5-flash-lite',
+        contents: prompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        },
+      });
+
+      for await (const chunk of stream) {
+        if (signal?.aborted) {
+          throw new Error('Translation aborted');
+        }
+        const text = chunk.text || '';
+        if (!text) continue;
+        buffer += text;
+
+        // Parse complete markers while retaining trailing partial marker prefix safely
+        while (true) {
+          markerRegex.lastIndex = 0;
+          const match = markerRegex.exec(buffer);
+          if (!match) break;
+
+          const before = buffer.slice(0, match.index);
+          if (activeTag) {
+            flushSegment(activeTag, before);
+          }
+
+          if (match[1] === 'TITLE') {
+            activeTag = { type: 'title' };
+          } else {
+            activeTag = { type: 'para', index: Number.parseInt(match[2], 10) };
+          }
+          buffer = buffer.slice(match.index + match[0].length);
+        }
+      }
+
+      if (activeTag && buffer.trim()) {
+        flushSegment(activeTag, buffer);
+      }
+
+      if (paragraphs.size === 0 && items.length > 0) {
+        throw new Error('Empty translation marker output');
+      }
+
+      return { translatedTitle: resolvedTitle, paragraphs };
+    } catch (err) {
+      lastError = err;
+      if (signal?.aborted) throw err;
+      const classified = classifyGeminiTranslationError(err);
+      if (!classified.retryable || attempt === maxAttempts - 1) {
+        throw err;
+      }
+      const backoffMs = 550 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
+  }
+
+  throw lastError;
 }
 
 function sanitizeExternalHttpUrl(raw?: string): string {
@@ -1812,6 +2009,7 @@ async function startServer() {
     db.readingHistory = db.readingHistory.filter((h) => h.novelId !== removed.id);
     db.notifications = db.notifications.filter((n) => n.novelId !== removed.id);
     deleteAllNovelChapterContents(removed.id);
+    deleteAllNovelTranslations(removed.id);
     saveDb(db);
     res.json({ ok: true });
   });
@@ -1997,6 +2195,9 @@ async function startServer() {
     if (body.content !== undefined) {
       saveChapterContent(existing.novelId, existing.id, paragraphs);
     }
+    if (body.title !== undefined || body.content !== undefined) {
+      deleteChapterTranslations(existing.novelId, existing.id);
+    }
     db.chapters[idx] = updated;
 
     const novel = db.novels.find((n) => n.id === existing.novelId);
@@ -2026,7 +2227,7 @@ async function startServer() {
     res.json({ chapter: { ...chapter, content } });
   });
 
-  // Translate chapter title and paragraphs via server-side Gemini API
+  // Translate chapter title and paragraphs via fast streamed, chunked Gemini Flash Lite + persistent disk cache
   app.post('/api/chapters/:id/translate', async (req, res) => {
     const db = getDb();
     const chapter = db.chapters.find((c) => c.id === req.params.id);
@@ -2051,17 +2252,51 @@ async function startServer() {
       }
     }
 
-    const { targetLanguage } = req.body as { targetLanguage?: string };
+    const { targetLanguage, stream: wantsStream } = req.body as {
+      targetLanguage?: string;
+      stream?: boolean;
+    };
     const cleanTarget = String(targetLanguage || '').trim();
     if (!ALLOWED_TRANSLATE_TARGET_CODES.has(cleanTarget)) {
       res.status(400).json({ error: 'Bahasa tujuan terjemahan tidak didukung.' });
       return;
     }
 
-    const cacheKey = `${chapter.id}:${cleanTarget}:${chapter.wordCount}:${chapter.title}`;
-    const cached = chapterTranslationCache.get(cacheKey);
+    const contentHash = computeChapterContentHash(chapter.title, chapterParagraphs);
+    const cached = getCachedChapterTranslation(
+      chapter.novelId,
+      chapter.id,
+      cleanTarget,
+      contentHash
+    );
     if (cached) {
-      res.json({ ...cached, cached: true });
+      if (wantsStream) {
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.write(
+          `${JSON.stringify({
+            type: 'done',
+            translatedTitle: cached.translatedTitle,
+            content: cached.content,
+            targetLanguage: cached.targetLanguage,
+            cached: true,
+          })}\n`
+        );
+        res.end();
+      } else {
+        res.json({
+          translatedTitle: cached.translatedTitle,
+          content: cached.content,
+          targetLanguage: cached.targetLanguage,
+          cached: true,
+        });
+      }
+      return;
+    }
+
+    if (chapterParagraphs.length === 0) {
+      res.status(400).json({ error: 'Konten chapter kosong sehingga tidak dapat diterjemahkan.' });
       return;
     }
 
@@ -2076,75 +2311,177 @@ async function startServer() {
 
     const langMeta = TRANSLATE_LANGUAGES.find((item) => item.code === cleanTarget);
     const targetName = langMeta?.promptName || 'Indonesian';
+    const batches = buildTranslationBatches(chapterParagraphs);
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        abortController.abort();
+      }
+    });
+
+    const writeNdjson = (payload: Record<string, unknown>) => {
+      if (wantsStream && !res.writableEnded) {
+        res.write(`${JSON.stringify(payload)}\n`);
+      }
+    };
+
+    if (wantsStream) {
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      writeNdjson({
+        type: 'meta',
+        totalParagraphs: chapterParagraphs.length,
+        cached: false,
+      });
+    }
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: JSON.stringify({
-          targetLanguage: targetName,
-          title: chapter.title,
-          paragraphs: chapterParagraphs,
-        }),
-        config: {
-          systemInstruction: `You are a professional literary webnovel translator. Translate the chapter title and every paragraph naturally and fluently into ${targetName}, preserving tone, character names, cultivation/fantasy terminology consistency, and dialogue formatting. Return JSON with translatedTitle and paragraphs array matching the exact number and order of input paragraphs (${chapterParagraphs.length} paragraphs). Do not summarize or omit any paragraph.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              translatedTitle: { type: Type.STRING },
-              paragraphs: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-            },
-            required: ['translatedTitle', 'paragraphs'],
-          },
+      let translatedTitle = chapter.title;
+      const mergedParagraphs = new Array<string>(chapterParagraphs.length);
+      let translatedCount = 0;
+
+      // Batch 0 streams first so title & opening paragraphs display within ~1-2 seconds
+      const firstBatch = batches[0];
+      const firstResult = await translateBatchStreamed({
+        ai,
+        targetName,
+        includeTitle: true,
+        chapterTitle: chapter.title,
+        items: firstBatch,
+        signal: abortController.signal,
+        onTitle: (nextTitle) => {
+          translatedTitle = nextTitle;
+          writeNdjson({ type: 'patch', translatedTitle: nextTitle });
+        },
+        onParagraph: (index, text) => {
+          mergedParagraphs[index] = text;
+          translatedCount++;
+          writeNdjson({
+            type: 'patch',
+            items: [{ index, text }],
+            completed: translatedCount,
+            total: chapterParagraphs.length,
+          });
         },
       });
+      if (firstResult.translatedTitle) {
+        translatedTitle = firstResult.translatedTitle;
+      }
 
-      const rawText = response.text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Respon terjemahan kosong. Silakan coba lagi.' });
+      // Remaining batches execute in waves of 2 concurrent streams to maximize speed without rate spikes
+      const remaining = batches.slice(1);
+      for (let i = 0; i < remaining.length; i += 2) {
+        if (abortController.signal.aborted) break;
+        const wave = remaining.slice(i, i + 2);
+        await Promise.all(
+          wave.map((batch) =>
+            translateBatchStreamed({
+              ai,
+              targetName,
+              includeTitle: false,
+              chapterTitle: chapter.title,
+              items: batch,
+              signal: abortController.signal,
+              onParagraph: (index, text) => {
+                mergedParagraphs[index] = text;
+                translatedCount++;
+                writeNdjson({
+                  type: 'patch',
+                  items: [{ index, text }],
+                  completed: translatedCount,
+                  total: chapterParagraphs.length,
+                });
+              },
+            })
+          )
+        );
+      }
+
+      if (abortController.signal.aborted) {
+        if (!res.writableEnded) res.end();
         return;
       }
 
-      const parsed = JSON.parse(rawText) as {
-        translatedTitle?: string;
-        paragraphs?: string[];
-      };
+      // If a rare paragraph index was skipped by the model, repair missing slots cleanly
+      const missingIndices: TranslateBatchItem[] = [];
+      for (let idx = 0; idx < chapterParagraphs.length; idx++) {
+        if (!mergedParagraphs[idx]) {
+          missingIndices.push({ index: idx, text: chapterParagraphs[idx] });
+        }
+      }
+      if (missingIndices.length > 0 && missingIndices.length <= 8) {
+        try {
+          const repaired = await translateBatchStreamed({
+            ai,
+            targetName,
+            includeTitle: false,
+            chapterTitle: chapter.title,
+            items: missingIndices,
+            signal: abortController.signal,
+            onParagraph: (index, text) => {
+              mergedParagraphs[index] = text;
+              translatedCount++;
+            },
+          });
+          for (const [idx, text] of repaired.paragraphs.entries()) {
+            mergedParagraphs[idx] = text;
+          }
+        } catch {
+          // Fill remaining un-repaired indices with original text only if repair call failed
+        }
+      }
 
-      const translatedTitle =
-        typeof parsed.translatedTitle === 'string' && parsed.translatedTitle.trim()
-          ? parsed.translatedTitle.trim()
-          : chapter.title;
-      const translatedParagraphs =
-        Array.isArray(parsed.paragraphs) && parsed.paragraphs.length > 0
-          ? parsed.paragraphs.map((p) => String(p || '').trim()).filter(Boolean)
-          : [];
+      const finalParagraphs = chapterParagraphs.map(
+        (orig, idx) => mergedParagraphs[idx] || orig
+      );
 
-      if (translatedParagraphs.length === 0) {
-        res.status(502).json({ error: 'Format hasil terjemahan tidak valid. Silakan coba lagi.' });
-        return;
+      // Persist complete translation on disk only if nearly all paragraphs were translated
+      if (translatedCount >= Math.max(1, Math.floor(chapterParagraphs.length * 0.85))) {
+        saveChapterTranslation(
+          chapter.novelId,
+          chapter.id,
+          cleanTarget,
+          contentHash,
+          translatedTitle,
+          finalParagraphs
+        );
       }
 
       const resultPayload = {
         translatedTitle,
-        content: translatedParagraphs,
+        content: finalParagraphs,
         targetLanguage: cleanTarget,
+        cached: false,
       };
 
-      if (chapterTranslationCache.size >= 200) {
-        const firstKey = chapterTranslationCache.keys().next().value;
-        if (firstKey) chapterTranslationCache.delete(firstKey);
+      if (wantsStream) {
+        writeNdjson({ type: 'done', ...resultPayload });
+        res.end();
+      } else {
+        res.json(resultPayload);
       }
-      chapterTranslationCache.set(cacheKey, resultPayload);
-
-      res.json({ ...resultPayload, cached: false });
     } catch (err) {
+      if (abortController.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      const classified = classifyGeminiTranslationError(err);
       console.error('Chapter translate error:', err instanceof Error ? err.message : err);
-      res.status(502).json({
-        error: 'Gagal menerjemahkan chapter saat ini. Silakan coba beberapa saat lagi.',
-      });
+      if (wantsStream) {
+        if (!res.headersSent) {
+          res.status(classified.status).json({ error: classified.message });
+        } else {
+          writeNdjson({
+            type: 'error',
+            error: classified.message,
+            statusCode: classified.status,
+          });
+          res.end();
+        }
+      } else {
+        res.status(classified.status).json({ error: classified.message });
+      }
     }
   });
 
@@ -2164,6 +2501,7 @@ async function startServer() {
     }
     db.chapters.splice(idx, 1);
     deleteChapterContent(existing.novelId, existing.id);
+    deleteChapterTranslations(existing.novelId, existing.id);
     saveDb(db);
     res.json({ ok: true });
   });
