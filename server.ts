@@ -2284,14 +2284,6 @@ async function startServer() {
     const auth = extractBearerPayload(req);
     if (!auth) return [];
 
-    const scopeAllAdmin =
-      auth.role === 'admin' && req.query.scope === 'all';
-    if (scopeAllAdmin) {
-      return [...db.notifications].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-    }
-
     const followedSet = getFollowedNovelSetForRequest(req);
     if (followedSet.size === 0) return [];
 
@@ -2310,7 +2302,7 @@ async function startServer() {
       if (!latestByNovel.has(n.novelId)) {
         latestByNovel.set(n.novelId, {
           ...n,
-          isRead: Boolean(n.isRead || n.readByUserIds?.includes(auth.sub)),
+          isRead: Boolean(n.readByUserIds?.includes(auth.sub)),
         });
       }
     }
@@ -2342,21 +2334,14 @@ async function startServer() {
   app.post('/api/notifications/read-all', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const auth = req.auth!;
-    if (auth.role === 'admin' && req.query.scope === 'all') {
-      db.notifications = db.notifications.map((n) => ({ ...n, isRead: true }));
-      saveDb(db);
-      res.json({ notifications: db.notifications, unreadCount: 0, requiresAuth: false });
-      return;
-    }
-
     const followedSet = getFollowedNovelSetForRequest(req);
+
     db.notifications = db.notifications.map((n) => {
       if (!followedSet.has(n.novelId)) return n;
       const readers = new Set(n.readByUserIds || []);
       readers.add(auth.sub);
       return {
         ...n,
-        isRead: auth.role === 'admin' ? true : n.isRead,
         readByUserIds: Array.from(readers),
       };
     });
@@ -2369,11 +2354,9 @@ async function startServer() {
   app.patch('/api/notifications/:id/read', requireAuth, (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const auth = req.auth!;
+    const followedSet = getFollowedNovelSetForRequest(req);
     const notif = db.notifications.find((n) => n.id === req.params.id);
-    if (notif) {
-      if (auth.role === 'admin') {
-        notif.isRead = true;
-      }
+    if (notif && followedSet.has(notif.novelId)) {
       const readers = new Set(notif.readByUserIds || []);
       readers.add(auth.sub);
       notif.readByUserIds = Array.from(readers);

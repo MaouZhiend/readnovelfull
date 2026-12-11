@@ -644,26 +644,24 @@ export const api = {
     });
   },
 
-  getNotifications(useAdminToken = false, scopeAllAdmin = false) {
-    const qs = useAdminToken && scopeAllAdmin ? '?scope=all' : '';
+  getNotifications(useAdminToken = false) {
     return request<{
       notifications: ReaderNotification[];
       unreadCount: number;
       requiresAuth?: boolean;
-    }>(`/api/notifications${qs}`, {
+    }>('/api/notifications', {
       useAdminToken,
       preferAnyToken: !useAdminToken,
       noCache: true,
     });
   },
 
-  markAllNotificationsRead(useAdminToken = false, scopeAllAdmin = false) {
-    const qs = useAdminToken && scopeAllAdmin ? '?scope=all' : '';
+  markAllNotificationsRead(useAdminToken = false) {
     return request<{
       notifications: ReaderNotification[];
       unreadCount: number;
       requiresAuth?: boolean;
-    }>(`/api/notifications/read-all${qs}`, {
+    }>('/api/notifications/read-all', {
       method: 'POST',
       useAdminToken,
       preferAnyToken: !useAdminToken,

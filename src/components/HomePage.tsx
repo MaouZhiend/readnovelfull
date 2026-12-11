@@ -190,12 +190,12 @@ export function HomePage({
     return (
       <article
         key={novel.id}
-        className="group flex flex-col gap-4 p-4 transition-colors hover:bg-slate-50/70 sm:flex-row sm:p-5 dark:hover:bg-slate-800/40"
+        className="group grid grid-cols-[5rem_minmax(0,1fr)] gap-x-3.5 gap-y-3 p-3.5 transition-colors hover:bg-slate-50/70 sm:grid-cols-[6rem_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-2.5 sm:p-5 dark:hover:bg-slate-800/40"
       >
         <button
           type="button"
           onClick={() => onNavigate({ view: 'novel', slug: novel.slug })}
-          className="h-32 w-24 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-slate-200 text-left dark:border-slate-800"
+          className="h-28 w-20 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-slate-200 text-left sm:row-span-2 sm:h-32 sm:w-24 dark:border-slate-800"
         >
           <CoverArt
             src={novel.coverUrl}
@@ -206,18 +206,18 @@ export function HomePage({
           />
         </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
+        <div className="col-start-2 row-start-1 min-w-0">
+          <div className="flex items-start justify-between gap-2 sm:gap-3">
+            <div className="min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => onNavigate({ view: 'novel', slug: novel.slug })}
-                className="cursor-pointer text-left font-serif text-lg font-bold leading-snug text-slate-900 hover:text-indigo-600 dark:text-white dark:hover:text-indigo-400"
+                className="cursor-pointer text-left font-serif text-base font-bold leading-snug text-slate-900 line-clamp-2 hover:text-indigo-600 sm:text-lg sm:line-clamp-none dark:text-white dark:hover:text-indigo-400"
               >
                 {novel.title}
               </button>
 
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
                 <button
                   type="button"
                   onClick={() =>
@@ -234,12 +234,6 @@ export function HomePage({
                 <span>{novel.genres.slice(0, 2).join(', ')}</span>
                 <span aria-hidden="true">·</span>
                 <span>{novel.status}</span>
-                {novel.sourceSite && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{novel.sourceSite}</span>
-                  </>
-                )}
               </div>
             </div>
 
@@ -260,38 +254,54 @@ export function HomePage({
             )}
           </div>
 
-          {/* Latest Chapter Rows (Strictly max 2 latest chapters per novel) */}
-          <div className="mt-3 space-y-1.5">
-            {twoLatestChapters.length === 0 ? (
-              <p className="text-xs italic text-slate-400">{t.home.noChaptersYet}</p>
-            ) : (
-              twoLatestChapters.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() =>
-                    onNavigate({
-                      view: 'read',
-                      slug: novel.slug,
-                      chapterNumber: ch.number,
-                    })
-                  }
-                  className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-md bg-slate-50 px-3 py-2 text-left text-xs transition-colors hover:bg-indigo-50/70 dark:bg-slate-800/60 dark:hover:bg-indigo-950/40"
-                >
-                  <span className="truncate font-medium text-slate-800 dark:text-slate-200">
-                    <span className="font-mono text-indigo-600 tabular-nums dark:text-indigo-400">
-                      Ch. {ch.number}
-                    </span>
-                    <span className="mx-1.5 text-slate-300 dark:text-slate-600">—</span>
-                    {ch.title}
+          {hist && (
+            <button
+              type="button"
+              onClick={() =>
+                onNavigate({
+                  view: 'read',
+                  slug: novel.slug,
+                  chapterNumber: hist.chapterNumber,
+                })
+              }
+              className="mt-2 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap sm:hidden dark:bg-indigo-950/70 dark:text-indigo-300 dark:hover:bg-indigo-900/70"
+            >
+              {t.home.resumeCh} {hist.chapterNumber} ({hist.scrollPercentage}%)
+            </button>
+          )}
+        </div>
+
+        {/* Latest Chapter Rows (Strictly max 2 latest chapters per novel) */}
+        <div className="col-span-2 row-start-2 space-y-1.5 sm:col-span-1 sm:col-start-2">
+          {twoLatestChapters.length === 0 ? (
+            <p className="text-xs italic text-slate-400">{t.home.noChaptersYet}</p>
+          ) : (
+            twoLatestChapters.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() =>
+                  onNavigate({
+                    view: 'read',
+                    slug: novel.slug,
+                    chapterNumber: ch.number,
+                  })
+                }
+                className="flex min-h-[40px] w-full cursor-pointer items-center justify-between gap-2.5 rounded-md bg-slate-50 px-3 py-2 text-left text-xs transition-colors hover:bg-indigo-50/70 sm:min-h-0 sm:gap-4 dark:bg-slate-800/60 dark:hover:bg-indigo-950/40"
+              >
+                <span className="min-w-0 flex-1 truncate font-medium text-slate-800 dark:text-slate-200">
+                  <span className="font-mono text-indigo-600 tabular-nums dark:text-indigo-400">
+                    Ch. {ch.number}
                   </span>
-                  <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                    {formatRelativeTime(ch.publishedAt)}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
+                  <span className="mx-1.5 text-slate-300 dark:text-slate-600">—</span>
+                  {ch.title}
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                  {formatRelativeTime(ch.publishedAt)}
+                </span>
+              </button>
+            ))
+          )}
         </div>
       </article>
     );
@@ -375,7 +385,7 @@ export function HomePage({
         >
           <div id="default-carousel" className="relative w-full" data-carousel="slide">
             {/* Carousel wrapper */}
-            <div className="relative h-[310px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm sm:h-[340px] md:h-[360px] dark:border-slate-800 dark:bg-slate-950">
+            <div className="relative h-[330px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm sm:h-[340px] md:h-[360px] dark:border-slate-800 dark:bg-slate-950">
               <div
                 className="flex h-full transition-transform duration-700 ease-in-out"
                 style={{ transform: `translateX(-${safeSlideIndex * 100}%)` }}
@@ -449,7 +459,7 @@ export function HomePage({
                       </button>
 
                       {/* Left Content Overlay */}
-                      <div className="relative z-20 flex h-full max-w-full flex-col justify-center px-10 py-6 sm:max-w-[60%] sm:px-14 md:max-w-[58%]">
+                      <div className="relative z-20 flex h-full max-w-full flex-col justify-center px-12 pt-5 pb-10 sm:max-w-[60%] sm:px-14 sm:py-6 md:max-w-[58%]">
                         <p className="text-sm font-bold tracking-tight text-slate-700 sm:text-base dark:text-white">
                           Chapter: {latestChapterNumber}
                           {slide.status === 'Completed' ? ' End' : ` · ${slide.status}`}
@@ -579,9 +589,9 @@ export function HomePage({
           aria-label="Latest chapter releases"
           className="lg:col-span-8 scroll-mt-20"
         >
-          <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-            <div>
-              <h2 className="font-serif text-xl font-bold text-slate-900 dark:text-white">
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+            <div className="min-w-0">
+              <h2 className="font-serif text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
                 {t.home.latestReleasesTitle}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -632,31 +642,32 @@ export function HomePage({
               {/* Latest Releases Navigation (Newer / Page Numbers / Older Releases) */}
               <nav
                 aria-label="Latest releases navigation"
-                className="flex flex-col items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 sm:flex-row dark:border-slate-800 dark:bg-slate-900"
+                className="flex flex-col items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-3 sm:flex-row sm:px-4 dark:border-slate-800 dark:bg-slate-900"
               >
-                <span className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                <span className="text-center text-xs text-slate-500 tabular-nums sm:text-left dark:text-slate-400">
                   {t.home.showingLabel} {pageStartIdx + 1}–
                   {Math.min(pageStartIdx + paginatedNovels.length, filteredNovels.length)}{' '}
                   {t.home.ofLabel} {filteredNovels.length} · {t.home.pageLabel}{' '}
                   {currentReleasePage}/{totalReleasePages}
                 </span>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
                   <button
                     type="button"
                     disabled={currentReleasePage <= 1}
                     onClick={() => goToReleasePage(currentReleasePage - 1)}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap sm:h-8 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
-                    {t.home.newerReleases}
+                    <span className="hidden sm:inline">{t.home.newerReleases}</span>
+                    <span className="sm:hidden">{language === 'id' ? 'Baru' : 'Newer'}</span>
                   </button>
 
                   {buildCompactPages(currentReleasePage, totalReleasePages).map((item, idx) =>
                     item === 'ellipsis' ? (
                       <span
                         key={`ellipsis-${idx}`}
-                        className="px-1.5 font-mono text-xs text-slate-400"
+                        className="px-1 font-mono text-xs text-slate-400"
                       >
                         ...
                       </span>
@@ -666,7 +677,7 @@ export function HomePage({
                         type="button"
                         onClick={() => goToReleasePage(item)}
                         aria-current={item === currentReleasePage ? 'page' : undefined}
-                        className={`h-8 min-w-8 cursor-pointer rounded-md px-2 font-mono text-xs font-semibold tabular-nums transition-colors ${
+                        className={`h-9 min-w-9 cursor-pointer rounded-md px-2 font-mono text-xs font-semibold tabular-nums transition-colors sm:h-8 sm:min-w-8 ${
                           item === currentReleasePage
                             ? 'bg-indigo-600 text-white'
                             : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
@@ -681,9 +692,10 @@ export function HomePage({
                     type="button"
                     disabled={currentReleasePage >= totalReleasePages}
                     onClick={() => goToReleasePage(currentReleasePage + 1)}
-                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap sm:h-8 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    {t.home.olderReleases}
+                    <span className="hidden sm:inline">{t.home.olderReleases}</span>
+                    <span className="sm:hidden">{language === 'id' ? 'Lama' : 'Older'}</span>
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>

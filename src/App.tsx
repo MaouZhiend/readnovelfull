@@ -261,11 +261,11 @@ export default function App() {
 
       try {
         const adminMode = isAdminViewRef.current;
-        const useAdminNotifs = adminMode && Boolean(getAdminToken());
+        const useAdminNotifs = !currentUser && Boolean(getAdminToken());
         const noCache = bypassCache || adminMode;
         const [bootRes, notifRes, histRes] = await Promise.all([
           api.getBootstrap(noCache),
-          api.getNotifications(useAdminNotifs, useAdminNotifs),
+          api.getNotifications(useAdminNotifs),
           api.getReadingHistory(),
         ]);
         setNovels(bootRes.novels);
@@ -298,7 +298,7 @@ export default function App() {
         setHomeLoading(false);
       }
     },
-    [hasExplicitLangChoice]
+    [hasExplicitLangChoice, currentUser]
   );
 
   useEffect(() => {
@@ -309,8 +309,8 @@ export default function App() {
   useEffect(() => {
     const timer = window.setInterval(async () => {
       try {
-        const useAdminNotifs = isAdminView && Boolean(getAdminToken());
-        const res = await api.getNotifications(useAdminNotifs, useAdminNotifs);
+        const useAdminNotifs = !currentUser && Boolean(getAdminToken());
+        const res = await api.getNotifications(useAdminNotifs);
         setNotifications(res.notifications);
         setUnreadCount(res.unreadCount);
         if (currentUser) {
@@ -322,7 +322,7 @@ export default function App() {
       }
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [currentUser, isAdminView]);
+  }, [currentUser]);
 
   const navigate = useCallback(
     (next: AppRoute) => {
@@ -334,9 +334,9 @@ export default function App() {
       const isSamePaginatedView =
         route.view === next.view &&
         (next.view === 'home' || next.view === 'directory');
+      isAdminViewRef.current = next.view === 'admin';
       setRoute(next);
       if (next.view === 'admin' && route.view !== 'admin') {
-        isAdminViewRef.current = true;
         void refreshAllData(false, true);
       }
       if (next.view !== 'read' && !isSamePaginatedView) {
@@ -382,18 +382,18 @@ export default function App() {
   }, []);
 
   const handleMarkNotificationRead = useCallback(async (id: string) => {
-    const useAdminNotifs = route.view === 'admin' && Boolean(getAdminToken());
+    const useAdminNotifs = !currentUser && Boolean(getAdminToken());
     const res = await api.markNotificationRead(id, useAdminNotifs);
     setNotifications(res.notifications);
     setUnreadCount(res.unreadCount);
-  }, [route.view]);
+  }, [currentUser]);
 
   const handleMarkAllNotificationsRead = useCallback(async () => {
-    const useAdminNotifs = route.view === 'admin' && Boolean(getAdminToken());
+    const useAdminNotifs = !currentUser && Boolean(getAdminToken());
     const res = await api.markAllNotificationsRead(useAdminNotifs);
     setNotifications(res.notifications);
     setUnreadCount(res.unreadCount);
-  }, [route.view]);
+  }, [currentUser]);
 
   const handleLogout = useCallback(() => {
     setUserToken(null);
@@ -401,8 +401,25 @@ export default function App() {
     setAdminToken(null);
     setAdminUser(null);
     setAuthorWorkspaceOpen(false);
+    setNotifications([]);
+    setUnreadCount(0);
     void refreshAllData(false);
   }, [refreshAllData]);
+
+  const followedNovelIdSet = useMemo(
+    () => new Set(novels.filter((n) => n.isBookmarked).map((n) => n.id)),
+    [novels]
+  );
+
+  const followedNotifications = useMemo(() => {
+    if (!effectiveUser) return [];
+    return notifications.filter((n) => followedNovelIdSet.has(n.novelId));
+  }, [effectiveUser, notifications, followedNovelIdSet]);
+
+  const followedUnreadCount = useMemo(
+    () => followedNotifications.filter((n) => !n.isRead).length,
+    [followedNotifications]
+  );
 
   const historyBySlug = useMemo(() => {
     const map = new Map<string, ReadingHistoryItem>();
@@ -503,7 +520,7 @@ export default function App() {
             initialTab={route.tab || 'overview'}
             novels={novels}
             authors={authors}
-            notifications={notifications}
+            notifications={followedNotifications}
             settings={settings}
             onSettingsUpdated={(nextSettings) => {
               setSettings(nextSettings);
@@ -526,7 +543,7 @@ export default function App() {
         <NotificationDrawer
           open={notifOpen}
           onClose={() => setNotifOpen(false)}
-          notifications={notifications}
+          notifications={followedNotifications}
           onMarkRead={handleMarkNotificationRead}
           onMarkAllRead={handleMarkAllNotificationsRead}
           onNavigate={navigate}
@@ -555,7 +572,7 @@ export default function App() {
         onNavigate={navigate}
         theme={theme}
         onToggleTheme={toggleTheme}
-        unreadNotifications={unreadCount}
+        unreadNotifications={followedUnreadCount}
         onOpenNotifications={() => setNotifOpen(true)}
         currentUser={effectiveUser}
         onOpenAuth={handleOpenAuth}
@@ -689,7 +706,7 @@ export default function App() {
       <NotificationDrawer
         open={notifOpen}
         onClose={() => setNotifOpen(false)}
-        notifications={notifications}
+        notifications={followedNotifications}
         onMarkRead={handleMarkNotificationRead}
         onMarkAllRead={handleMarkAllNotificationsRead}
         onNavigate={navigate}

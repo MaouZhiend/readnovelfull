@@ -6,6 +6,8 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Crown,
   Database,
@@ -82,6 +84,25 @@ type DashboardTab =
   | 'profile'
   | 'settings'
   | 'ads';
+
+const NOVEL_MANAGER_PER_PAGE = 20;
+
+function buildDashboardCompactPages(
+  current: number,
+  total: number
+): (number | 'ellipsis')[] {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+  const pages: (number | 'ellipsis')[] = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push('ellipsis');
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
 
 interface TailAdminDashboardProps {
   initialTab?: DashboardTab;
@@ -263,6 +284,10 @@ export function TailAdminDashboard({
 
   // Novel Manager State
   const novelFormRef = useRef<HTMLFormElement | null>(null);
+  const novelManagerTopRef = useRef<HTMLDivElement | null>(null);
+  const [novelManagerPage, setNovelManagerPage] = useState(1);
+  const [novelManagerSearch, setNovelManagerSearch] = useState('');
+  const [novelManagerStatus, setNovelManagerStatus] = useState<'All' | NovelStatus>('All');
   const [showNewNovelForm, setShowNewNovelForm] = useState(false);
   const [editingNovelId, setEditingNovelId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
@@ -1492,6 +1517,46 @@ export function TailAdminDashboard({
     [novels]
   );
 
+  const filteredManagerNovels = useMemo(() => {
+    const q = novelManagerSearch.trim().toLowerCase();
+    return novels.filter((n) => {
+      if (novelManagerStatus !== 'All' && n.status !== novelManagerStatus) {
+        return false;
+      }
+      if (q) {
+        const hay = `${n.title} ${n.altTitle || ''} ${n.author.name} ${n.genres.join(' ')} ${n.sourceSite || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [novels, novelManagerSearch, novelManagerStatus]);
+
+  const totalNovelManagerPages = Math.max(
+    1,
+    Math.ceil(filteredManagerNovels.length / NOVEL_MANAGER_PER_PAGE)
+  );
+  const safeNovelManagerPage = Math.min(
+    Math.max(1, novelManagerPage),
+    totalNovelManagerPages
+  );
+  const novelManagerStartIdx = (safeNovelManagerPage - 1) * NOVEL_MANAGER_PER_PAGE;
+  const paginatedManagerNovels = useMemo(
+    () =>
+      filteredManagerNovels.slice(
+        novelManagerStartIdx,
+        novelManagerStartIdx + NOVEL_MANAGER_PER_PAGE
+      ),
+    [filteredManagerNovels, novelManagerStartIdx]
+  );
+
+  const goToNovelManagerPage = (nextPage: number) => {
+    const clamped = Math.min(totalNovelManagerPages, Math.max(1, nextPage));
+    setNovelManagerPage(clamped);
+    if (novelManagerTopRef.current) {
+      novelManagerTopRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   if (!adminAuthed) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F1F5F9] p-4 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -1693,26 +1758,26 @@ export function TailAdminDashboard({
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* TailAdmin Top Header */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 sm:gap-4 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open sidebar"
-              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-slate-200 text-slate-600 lg:hidden dark:border-slate-700 dark:text-slate-300"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md border border-slate-200 text-slate-600 lg:hidden dark:border-slate-700 dark:text-slate-300"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="text-sm font-medium text-slate-500 dark:text-slate-400">
-              <span>{settings.siteTitle}</span>
-              <span className="mx-2">/</span>
+            <div className="min-w-0 truncate text-sm font-medium text-slate-500 dark:text-slate-400">
+              <span className="hidden sm:inline">{settings.siteTitle}</span>
+              <span className="mx-2 hidden sm:inline">/</span>
               <span className="font-semibold text-slate-900 capitalize dark:text-white">
                 {menuItems.find((m) => m.id === tab)?.label}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               disabled={purgingCache}
@@ -2005,7 +2070,7 @@ export function TailAdminDashboard({
 
           {/* TAB 2: NOVEL MANAGER */}
           {tab === 'novels' && (
-            <div className="space-y-6">
+            <div ref={novelManagerTopRef} className="space-y-5 scroll-mt-20">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -2303,6 +2368,48 @@ export function TailAdminDashboard({
                 </form>
               )}
 
+              {/* Novel Manager Search & Filter Bar */}
+              <div className="flex flex-col gap-3 rounded-md border border-slate-200 bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900">
+                <div className="relative flex-1 sm:max-w-sm">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={novelManagerSearch}
+                    onChange={(e) => {
+                      setNovelManagerSearch(e.target.value);
+                      setNovelManagerPage(1);
+                    }}
+                    placeholder="Cari judul, author, genre..."
+                    className="h-9 w-full rounded-md border border-slate-200 bg-slate-50 pr-3 pl-9 text-xs text-slate-900 focus:border-[#3C50E0] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 rounded-md bg-slate-100 p-1 dark:bg-slate-800">
+                    {(['All', 'Ongoing', 'Completed', 'Hiatus'] as const).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => {
+                          setNovelManagerStatus(st);
+                          setNovelManagerPage(1);
+                        }}
+                        className={`cursor-pointer rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                          novelManagerStatus === st
+                            ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                    {filteredManagerNovels.length} novel
+                  </span>
+                </div>
+              </div>
+
               <div className="rounded-md border border-slate-200 bg-white overflow-x-auto dark:border-slate-800 dark:bg-slate-900">
                 <table className="w-full text-left text-sm">
                   <thead>
@@ -2316,83 +2423,162 @@ export function TailAdminDashboard({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {novels.map((n) => (
-                      <tr key={n.id}>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-3">
-                            <CoverArt
-                              src={n.coverUrl}
-                              title={n.title}
-                              accent={n.coverAccent}
-                              compact
-                              className="h-12 w-9 shrink-0 rounded"
-                            />
-                            <div>
-                              <p className="font-semibold text-slate-900 dark:text-white">
-                                {n.title}
-                              </p>
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {n.status} · {n.genres.slice(0, 2).join(', ')}
-                                {n.bigCoverUrl ? ' · Big Cover' : ''}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
-                          {n.author.name}
-                        </td>
-                        <td className="px-4 py-3 text-xs">
-                          <span
-                            className={`font-semibold ${
-                              n.featured
-                                ? 'text-indigo-600 dark:text-indigo-400'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {n.featured ? 'Ya' : 'Tidak'}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
-                          {n.sourceSite || 'Original'}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                          {n.chapterCount}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleStartEditNovel(n)}
-                              className="inline-flex cursor-pointer items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300"
-                            >
-                              <Edit3 className="h-3 w-3" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedNovelId(n.id);
-                                setTab('chapters');
-                              }}
-                              className="cursor-pointer rounded border border-slate-200 px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                            >
-                              Chapters
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteNovel(n.id, n.title)}
-                              aria-label={`Delete ${n.title}`}
-                              className="cursor-pointer rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                    {paginatedManagerNovels.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                        >
+                          Tidak ada novel yang cocok dengan filter pencarian.
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      paginatedManagerNovels.map((n) => (
+                        <tr key={n.id}>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <CoverArt
+                                src={n.coverUrl}
+                                title={n.title}
+                                accent={n.coverAccent}
+                                compact
+                                className="h-12 w-9 shrink-0 rounded"
+                              />
+                              <div>
+                                <p className="font-semibold text-slate-900 dark:text-white">
+                                  {n.title}
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {n.status} · {n.genres.slice(0, 2).join(', ')}
+                                  {n.bigCoverUrl ? ' · Big Cover' : ''}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                            {n.author.name}
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            <span
+                              className={`font-semibold ${
+                                n.featured
+                                  ? 'text-indigo-600 dark:text-indigo-400'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              {n.featured ? 'Ya' : 'Tidak'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                            {n.sourceSite || 'Original'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                            {n.chapterCount}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditNovel(n)}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedNovelId(n.id);
+                                  setTab('chapters');
+                                }}
+                                className="cursor-pointer rounded border border-slate-200 px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                              >
+                                Chapters
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteNovel(n.id, n.title)}
+                                aria-label={`Delete ${n.title}`}
+                                className="cursor-pointer rounded border border-slate-200 p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:border-slate-700 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
+
+              {/* Novel Manager Pagination Navigation (20 novels per page, matching frontend menu) */}
+              {filteredManagerNovels.length > 0 && (
+                <nav
+                  aria-label="Novel manager pagination"
+                  className="flex flex-col items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-4 py-3 sm:flex-row dark:border-slate-800 dark:bg-slate-900"
+                >
+                  <span className="text-center text-xs text-slate-500 tabular-nums sm:text-left dark:text-slate-400">
+                    Showing {novelManagerStartIdx + 1}–
+                    {Math.min(
+                      novelManagerStartIdx + paginatedManagerNovels.length,
+                      filteredManagerNovels.length
+                    )}{' '}
+                    of {filteredManagerNovels.length} · Page {safeNovelManagerPage}/
+                    {totalNovelManagerPages}
+                  </span>
+
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safeNovelManagerPage <= 1}
+                      onClick={() => goToNovelManagerPage(safeNovelManagerPage - 1)}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap sm:h-8 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      <span>Prev</span>
+                    </button>
+
+                    {buildDashboardCompactPages(
+                      safeNovelManagerPage,
+                      totalNovelManagerPages
+                    ).map((item, idx) =>
+                      item === 'ellipsis' ? (
+                        <span
+                          key={`nm-ellipsis-${idx}`}
+                          className="px-1 font-mono text-xs text-slate-400"
+                        >
+                          ...
+                        </span>
+                      ) : (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => goToNovelManagerPage(item)}
+                          aria-current={item === safeNovelManagerPage ? 'page' : undefined}
+                          className={`h-9 min-w-9 cursor-pointer rounded-md px-2 font-mono text-xs font-semibold tabular-nums transition-colors sm:h-8 sm:min-w-8 ${
+                            item === safeNovelManagerPage
+                              ? 'bg-[#3C50E0] text-white'
+                              : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {item}
+                        </button>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={safeNovelManagerPage >= totalNovelManagerPages}
+                      onClick={() => goToNovelManagerPage(safeNovelManagerPage + 1)}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap sm:h-8 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </nav>
+              )}
             </div>
           )}
 
