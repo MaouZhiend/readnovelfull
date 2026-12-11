@@ -1,0 +1,6 @@
+{
+  "name": "KathaRealm",
+  "description": "Webnovel reading portal with LazyGirl-style updates feed, TailAdmin chapter & scraper dashboard, live release notifications, dark mode, and scrolling history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
