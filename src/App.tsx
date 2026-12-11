@@ -45,13 +45,13 @@ import type {
 } from './types';
 import {
   api,
-  getAdminToken,
   getLocalHistory,
   getSavedLanguage,
   getSavedTheme,
   saveLanguagePreference,
   saveThemePreference,
   setAdminToken,
+  setSessionCacheScope,
   setUserToken,
 } from './utils/api';
 
@@ -196,6 +196,7 @@ export default function App() {
   // User Auth State (Reader, Author, or active Admin session)
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [adminUser, setAdminUser] = useState<UserAccount | null>(null);
+  const [sessionHydrated, setSessionHydrated] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [authorWorkspaceOpen, setAuthorWorkspaceOpen] = useState(false);
@@ -255,6 +256,31 @@ export default function App() {
   const isAdminViewRef = useRef(isAdminView);
   isAdminViewRef.current = isAdminView;
 
+  // Hydrate persistent 24-hour HttpOnly cookie sessions for Reader, Author, and Admin
+  useEffect(() => {
+    let mounted = true;
+    api
+      .getSession()
+      .then((res) => {
+        if (!mounted) return;
+        setCurrentUser(res.user);
+        setAdminUser(res.adminUser);
+        setSessionCacheScope('user', res.user?.id || null);
+        setSessionCacheScope('admin', res.adminUser?.id || null);
+      })
+      .catch(() => {
+        // Ignore transient session hydration failure
+      })
+      .finally(() => {
+        if (mounted) {
+          setSessionHydrated(true);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const refreshAllData = useCallback(
     async (withHomeSkeleton = false, bypassCache = false) => {
       if (withHomeSkeleton) {
@@ -263,7 +289,7 @@ export default function App() {
 
       try {
         const adminMode = isAdminViewRef.current;
-        const useAdminNotifs = !currentUser && Boolean(getAdminToken());
+        const useAdminNotifs = !currentUser && Boolean(adminUser);
         const noCache = bypassCache || adminMode;
         const [bootRes, notifRes, histRes] = await Promise.all([
           api.getBootstrap(noCache),
@@ -300,31 +326,39 @@ export default function App() {
         setHomeLoading(false);
       }
     },
-    [hasExplicitLangChoice, currentUser]
+    [hasExplicitLangChoice, currentUser, adminUser]
   );
 
   useEffect(() => {
+    if (!sessionHydrated) return;
     void refreshAllData(route.view === 'home');
-  }, [refreshAllData]);
+  }, [sessionHydrated, refreshAllData]);
 
-  // Periodically poll notifications & refresh current user approval status
+  // Periodically poll notifications & refresh current user/admin session status
   useEffect(() => {
+    if (!sessionHydrated) return;
     const timer = window.setInterval(async () => {
       try {
-        const useAdminNotifs = !currentUser && Boolean(getAdminToken());
+        const useAdminNotifs = !currentUser && Boolean(adminUser);
         const res = await api.getNotifications(useAdminNotifs);
         setNotifications(res.notifications);
         setUnreadCount(res.unreadCount);
         if (currentUser) {
-          const me = await api.getMe();
-          if (me.user) setCurrentUser(me.user);
+          const me = await api.getMe(false);
+          setCurrentUser(me.user);
+          setSessionCacheScope('user', me.user?.id || null);
+        }
+        if (adminUser) {
+          const meAdmin = await api.getMe(true);
+          setAdminUser(meAdmin.user);
+          setSessionCacheScope('admin', meAdmin.user?.id || null);
         }
       } catch {
         // ignore background poll failures
       }
     }, 15000);
     return () => window.clearInterval(timer);
-  }, [currentUser]);
+  }, [sessionHydrated, currentUser, adminUser]);
 
   const navigate = useCallback(
     (next: AppRoute) => {
@@ -384,28 +418,37 @@ export default function App() {
   }, []);
 
   const handleMarkNotificationRead = useCallback(async (id: string) => {
-    const useAdminNotifs = !currentUser && Boolean(getAdminToken());
+    const useAdminNotifs = !currentUser && Boolean(adminUser);
     const res = await api.markNotificationRead(id, useAdminNotifs);
     setNotifications(res.notifications);
     setUnreadCount(res.unreadCount);
-  }, [currentUser]);
+  }, [currentUser, adminUser]);
 
   const handleMarkAllNotificationsRead = useCallback(async () => {
-    const useAdminNotifs = !currentUser && Boolean(getAdminToken());
+    const useAdminNotifs = !currentUser && Boolean(adminUser);
     const res = await api.markAllNotificationsRead(useAdminNotifs);
     setNotifications(res.notifications);
     setUnreadCount(res.unreadCount);
-  }, [currentUser]);
+  }, [currentUser, adminUser]);
 
   const handleLogout = useCallback(() => {
     setUserToken(null);
+    setSessionCacheScope('user', null);
     setCurrentUser(null);
     setAdminToken(null);
+    setSessionCacheScope('admin', null);
     setAdminUser(null);
     setAuthorWorkspaceOpen(false);
     setNotifications([]);
     setUnreadCount(0);
-    void refreshAllData(false);
+    void api
+      .logout('all')
+      .catch(() => {
+        // ignore logout request errors
+      })
+      .finally(() => {
+        void refreshAllData(false, true);
+      });
   }, [refreshAllData]);
 
   const followedNovelIdSet = useMemo(
@@ -537,6 +580,7 @@ export default function App() {
             onRefreshAll={() => refreshAllData(false, true)}
             onNavigate={navigate}
             onAdminAuthChange={(nextAdmin) => {
+              setSessionCacheScope('admin', nextAdmin?.id || null);
               setAdminUser(nextAdmin);
               void refreshAllData(false, true);
             }}
@@ -722,8 +766,9 @@ export default function App() {
         initialMode={authModalMode}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(user) => {
+          setSessionCacheScope('user', user.id);
           setCurrentUser(user);
-          void refreshAllData(false);
+          void refreshAllData(false, true);
         }}
       />
 

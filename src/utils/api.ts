@@ -33,12 +33,24 @@ const HISTORY_STORAGE_KEY = 'katharealm_scroll_history_v1';
 const THEME_STORAGE_KEY = 'katharealm_theme_v1';
 const LANG_STORAGE_KEY = 'katharealm_lang_v1';
 
-// In-memory session tokens (never persisted in localStorage/sessionStorage)
+// In-memory session tokens & cache scope (never persisted in localStorage/sessionStorage;
+// 24-hour persistence across refresh is backed by server-issued HttpOnly cookies)
 let userAccessToken: string | null = null;
 let adminAccessToken: string | null = null;
+let userCacheScope: string | null = null;
+let adminCacheScope: string | null = null;
+
+export function setSessionCacheScope(scope: 'user' | 'admin', accountId: string | null): void {
+  if (scope === 'admin') {
+    adminCacheScope = accountId;
+  } else {
+    userCacheScope = accountId;
+  }
+}
 
 export function setUserToken(token: string | null): void {
   userAccessToken = token;
+  if (!token) userCacheScope = null;
 }
 
 export function getUserToken(): string | null {
@@ -47,6 +59,7 @@ export function getUserToken(): string | null {
 
 export function setAdminToken(token: string | null): void {
   adminAccessToken = token;
+  if (!token) adminCacheScope = null;
 }
 
 export function getAdminToken(): string | null {
@@ -67,6 +80,12 @@ async function request<T>(
     cacheTtlMs?: number;
   }
 ): Promise<T> {
+  const authScope: 'admin' | 'any' | 'user' = options?.useAdminToken
+    ? 'admin'
+    : options?.preferAnyToken
+    ? 'any'
+    : 'user';
+
   const token = options?.useAdminToken
     ? adminAccessToken
     : options?.preferAnyToken
@@ -80,7 +99,17 @@ async function request<T>(
   const isDashboardCall = Boolean(options?.useAdminToken || options?.noCache);
   const canUseCache =
     method === 'GET' && Boolean(options?.useCache) && !isDashboardCall;
-  const cacheScope = token ? `auth:${token.slice(-12)}` : 'anon';
+
+  const resolvedScopeId = options?.useAdminToken
+    ? adminCacheScope || (adminAccessToken ? adminAccessToken.slice(-12) : null)
+    : options?.preferAnyToken
+    ? userCacheScope ||
+      (userAccessToken ? userAccessToken.slice(-12) : null) ||
+      adminCacheScope ||
+      (adminAccessToken ? adminAccessToken.slice(-12) : null)
+    : userCacheScope || (userAccessToken ? userAccessToken.slice(-12) : null);
+
+  const cacheScope = resolvedScopeId ? `auth:${resolvedScopeId}` : 'anon';
   const cacheKey = `${url}::${cacheScope}`;
 
   if (canUseCache) {
@@ -92,8 +121,11 @@ async function request<T>(
 
   const res = await fetch(url, {
     ...options,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-Auth-Scope': authScope,
       ...(isDashboardCall ? { 'X-No-Cache': '1' } : {}),
       ...authHeaders,
       ...(options?.headers || {}),
@@ -220,8 +252,31 @@ export function formatNumber(n: number): string {
 }
 
 export const api = {
+  getSession() {
+    return request<{ user: UserAccount | null; adminUser: UserAccount | null }>(
+      '/api/auth/session',
+      { noCache: true }
+    );
+  },
+
   getMe(useAdminToken = false) {
-    return request<{ user: UserAccount | null }>('/api/auth/me', { useAdminToken });
+    return request<{ user: UserAccount | null }>('/api/auth/me', {
+      useAdminToken,
+      noCache: true,
+    });
+  },
+
+  async logout(scope: 'user' | 'all' = 'user') {
+    const res = await request<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    });
+    setUserToken(null);
+    if (scope === 'all') {
+      setAdminToken(null);
+    }
+    clearFrontendCache(false);
+    return res;
   },
 
   getUserProfile() {
@@ -275,9 +330,26 @@ export const api = {
   },
 
   getAdminAuthStatus() {
-    return request<{ configured: boolean; envConfigured: boolean; claimed: boolean }>(
-      '/api/admin/auth/status'
-    );
+    return request<{
+      configured: boolean;
+      envConfigured: boolean;
+      claimed: boolean;
+      authenticated?: boolean;
+      user?: UserAccount | null;
+    }>('/api/admin/auth/status', {
+      useAdminToken: true,
+      noCache: true,
+    });
+  },
+
+  async logoutAdmin() {
+    const res = await request<{ ok: boolean }>('/api/admin/auth/logout', {
+      method: 'POST',
+      useAdminToken: true,
+    });
+    setAdminToken(null);
+    clearFrontendCache(false);
+    return res;
   },
 
   claimAdmin(password: string) {

@@ -7,11 +7,19 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   type AuthenticatedRequest,
+  clearSessionCookie,
+  extractAdminCookiePayload,
   extractBearerPayload,
+  extractUserCookiePayload,
+  hasSessionCookies,
+  hasValidCsrfProtection,
   hashPassword,
   requireAdmin,
   requireApprovedAuthorOrAdmin,
   requireAuth,
+  SESSION_TTL_HOURS,
+  SESSION_TTL_SECONDS,
+  setSessionCookie,
   signToken,
   verifyPassword,
 } from './server/auth.ts';
@@ -305,6 +313,7 @@ function createReleaseNotification(
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
 
   const UPLOADS_DIR = path.resolve(process.cwd(), 'data', 'uploads');
@@ -322,9 +331,24 @@ async function startServer() {
     })
   );
 
-  // Public API response cache & Dashboard/Admin no-store enforcement
+  // Public API response cache & Dashboard/Admin no-store enforcement + Cookie CSRF guard
   app.use('/api', (req, res, next) => {
     res.setHeader('X-Cache-Version', String(serverCacheVersion));
+
+    const isMutating =
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+    if (
+      isMutating &&
+      hasSessionCookies(req) &&
+      !req.headers.authorization?.startsWith('Bearer ') &&
+      !hasValidCsrfProtection(req)
+    ) {
+      res.status(403).json({ error: 'Permintaan tidak diizinkan (verifikasi asal request gagal).' });
+      return;
+    }
 
     const pathOnly = req.path || '';
     const isDashboardOrPrivate =
@@ -346,7 +370,9 @@ async function startServer() {
       const isNonMutatingPost =
         pathOnly === '/auth/login' ||
         pathOnly === '/auth/register' ||
+        pathOnly === '/auth/logout' ||
         pathOnly === '/admin/auth/login' ||
+        pathOnly === '/admin/auth/logout' ||
         pathOnly === '/ads/track' ||
         /^\/ads\/[^/]+\/track$/.test(pathOnly) ||
         /^\/chapters\/[^/]+\/translate$/.test(pathOnly) ||
@@ -416,6 +442,41 @@ async function startServer() {
   // Health
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString(), cacheVersion: serverCacheVersion });
+  });
+
+  // --- User & Admin Session Hydration (24-hour HttpOnly cookie or Bearer token) ---
+  app.get('/api/auth/session', (req, res) => {
+    const db = getDb();
+    const userPayload = extractUserCookiePayload(req);
+    const adminPayload = extractAdminCookiePayload(req);
+
+    const userRecord = userPayload ? db.users.find((u) => u.id === userPayload.sub) : undefined;
+    const adminUser = adminPayload
+      ? {
+          id: adminPayload.sub,
+          name: adminPayload.name,
+          email: adminPayload.email,
+          role: 'admin' as const,
+          status: 'active' as const,
+          preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
+          followedNovelIds: db.adminFollowedNovelIds || [],
+          createdAt: new Date().toISOString(),
+        }
+      : null;
+
+    res.json({
+      user: userRecord ? toPublicUser(userRecord) : null,
+      adminUser,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const scope = (req.body as { scope?: string } | undefined)?.scope;
+    clearSessionCookie(req, res, 'user');
+    if (scope === 'all') {
+      clearSessionCookie(req, res, 'admin');
+    }
+    res.json({ ok: true });
   });
 
   // --- User Authentication (Reader & Author) ---
@@ -649,18 +710,24 @@ async function startServer() {
     db.users.unshift(newUser);
     saveDb(db);
 
-    const token = signToken({
-      sub: newUser.id,
-      role: newUser.role,
-      status: newUser.status,
-      name: newUser.name,
-      email: newUser.email,
-      authorId: newUser.authorId,
-    });
+    const token = signToken(
+      {
+        sub: newUser.id,
+        role: newUser.role,
+        status: newUser.status,
+        name: newUser.name,
+        email: newUser.email,
+        authorId: newUser.authorId,
+      },
+      SESSION_TTL_HOURS
+    );
+
+    setSessionCookie(req, res, 'user', token);
 
     res.status(201).json({
       user: toPublicUser(newUser),
       token,
+      expiresInSeconds: SESSION_TTL_SECONDS,
       message:
         requestedRole === 'reader'
           ? 'Akun pembaca berhasil dibuat dan langsung aktif.'
@@ -695,30 +762,60 @@ async function startServer() {
       return;
     }
 
-    const token = signToken({
-      sub: user.id,
-      role: user.role,
-      status: user.status,
-      name: user.name,
-      email: user.email,
-      authorId: user.authorId,
-    });
+    const token = signToken(
+      {
+        sub: user.id,
+        role: user.role,
+        status: user.status,
+        name: user.name,
+        email: user.email,
+        authorId: user.authorId,
+      },
+      SESSION_TTL_HOURS
+    );
 
-    res.json({ user: toPublicUser(user), token });
+    setSessionCookie(req, res, 'user', token);
+
+    res.json({
+      user: toPublicUser(user),
+      token,
+      expiresInSeconds: SESSION_TTL_SECONDS,
+    });
   });
 
   // --- Administrator (/admin) Setup & Auth ---
-  app.get('/api/admin/auth/status', (_req, res) => {
+  app.get('/api/admin/auth/status', (req, res) => {
     const db = getDb();
     const envConfigured = Boolean(
       process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0
     );
     const claimed = Boolean(db.adminCredentialHash);
+    const adminPayload = extractBearerPayload(req, 'admin');
+    const adminUser = adminPayload
+      ? {
+          id: adminPayload.sub,
+          name: adminPayload.name,
+          email: adminPayload.email,
+          role: 'admin' as const,
+          status: 'active' as const,
+          preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
+          followedNovelIds: db.adminFollowedNovelIds || [],
+          createdAt: new Date().toISOString(),
+        }
+      : null;
+
     res.json({
       configured: envConfigured || claimed,
       envConfigured,
       claimed,
+      authenticated: Boolean(adminUser),
+      user: adminUser,
     });
+  });
+
+  app.post('/api/admin/auth/logout', (req, res) => {
+    clearSessionCookie(req, res, 'admin');
+    res.json({ ok: true });
   });
 
   app.post('/api/admin/auth/claim', async (req, res) => {
@@ -741,16 +838,22 @@ async function startServer() {
     db.adminCredentialHash = await hashPassword(cleanPass);
     saveDb(db);
 
-    const token = signToken({
-      sub: 'admin-root',
-      role: 'admin',
-      status: 'active',
-      name: 'Administrator',
-      email: 'admin@katharealm.local',
-    });
+    const token = signToken(
+      {
+        sub: 'admin-root',
+        role: 'admin',
+        status: 'active',
+        name: 'Administrator',
+        email: 'admin@katharealm.local',
+      },
+      SESSION_TTL_HOURS
+    );
+
+    setSessionCookie(req, res, 'admin', token);
 
     res.status(201).json({
       token,
+      expiresInSeconds: SESSION_TTL_SECONDS,
       user: {
         id: 'admin-root',
         name: 'Administrator',
@@ -787,16 +890,22 @@ async function startServer() {
       return;
     }
 
-    const token = signToken({
-      sub: 'admin-root',
-      role: 'admin',
-      status: 'active',
-      name: 'Administrator',
-      email: 'admin@katharealm.local',
-    });
+    const token = signToken(
+      {
+        sub: 'admin-root',
+        role: 'admin',
+        status: 'active',
+        name: 'Administrator',
+        email: 'admin@katharealm.local',
+      },
+      SESSION_TTL_HOURS
+    );
+
+    setSessionCookie(req, res, 'admin', token);
 
     res.json({
       token,
+      expiresInSeconds: SESSION_TTL_SECONDS,
       user: {
         id: 'admin-root',
         name: 'Administrator',

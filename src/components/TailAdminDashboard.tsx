@@ -68,6 +68,7 @@ import {
   formatRelativeTime,
   getAdminToken,
   setAdminToken,
+  setSessionCacheScope,
 } from '../utils/api';
 import { TRANSLATE_LANGUAGES } from '../utils/translateLanguages';
 import { CoverArt } from './CoverArt';
@@ -456,7 +457,7 @@ export function TailAdminDashboard({
   };
 
   const loadDashboardData = async () => {
-    if (!getAdminToken()) return;
+    if (!adminAuthed && !getAdminToken()) return;
     try {
       const [statsRes, jobsRes, usersRes, adsRes, meRes, crawlRes, cronRes, cacheRes] =
         await Promise.all([
@@ -482,7 +483,9 @@ export function TailAdminDashboard({
     } catch (err) {
       if (err instanceof Error && err.message.toLowerCase().includes('administrator')) {
         setAdminToken(null);
+        setSessionCacheScope('admin', null);
         setAdminAuthed(false);
+        onAdminAuthChange?.(null);
       }
     }
   };
@@ -530,6 +533,11 @@ export function TailAdminDashboard({
       .then((res) => {
         if (!mounted) return;
         setAdminConfigured(res.configured);
+        if (res.authenticated && res.user) {
+          setSessionCacheScope('admin', res.user.id);
+          setAdminAuthed(true);
+          onAdminAuthChange?.(res.user);
+        }
       })
       .finally(() => {
         if (mounted) setAdminStatusLoading(false);
@@ -591,6 +599,7 @@ export function TailAdminDashboard({
         ? await api.loginAdmin(adminPassword)
         : await api.claimAdmin(adminPassword);
       setAdminToken(res.token);
+      setSessionCacheScope('admin', res.user.id);
       setAdminPassword('');
       setAdminPasswordConfirm('');
       setAdminAuthed(true);
@@ -603,7 +612,11 @@ export function TailAdminDashboard({
   }
 
   function handleAdminLogout() {
+    void api.logoutAdmin().catch(() => {
+      // ignore network error during logout cleanup
+    });
     setAdminToken(null);
+    setSessionCacheScope('admin', null);
     setAdminAuthed(false);
     setStats(null);
     setAdminUsers([]);

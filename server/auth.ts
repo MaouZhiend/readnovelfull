@@ -1,16 +1,49 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb } from './store.ts';
 import type { AccountStatus, UserRole } from '../src/types.ts';
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32);
+export const SESSION_TTL_HOURS = 24;
+export const SESSION_TTL_SECONDS = SESSION_TTL_HOURS * 3600;
+export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
+
+export const USER_SESSION_COOKIE = 'kr_user_session';
+export const ADMIN_SESSION_COOKIE = 'kr_admin_session';
+
+const SESSION_SECRET_PATH = path.resolve(process.cwd(), 'data', '.session-secret');
+let cachedDiskKey: Buffer | null = null;
 
 function getSigningKey(): Buffer {
   const envSecret = process.env.SESSION_SECRET;
   if (envSecret && envSecret.trim().length >= 16) {
     return crypto.createHash('sha256').update(envSecret.trim()).digest();
   }
-  return EPHEMERAL_SECRET;
+  if (cachedDiskKey) {
+    return cachedDiskKey;
+  }
+
+  try {
+    const dir = path.dirname(SESSION_SECRET_PATH);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    if (fs.existsSync(SESSION_SECRET_PATH)) {
+      const existing = fs.readFileSync(SESSION_SECRET_PATH, 'utf-8').trim();
+      if (existing.length >= 32) {
+        cachedDiskKey = crypto.createHash('sha256').update(existing).digest();
+        return cachedDiskKey;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_PATH, generated, { mode: 0o600 });
+    cachedDiskKey = crypto.createHash('sha256').update(generated).digest();
+    return cachedDiskKey;
+  } catch {
+    cachedDiskKey = crypto.randomBytes(32);
+    return cachedDiskKey;
+  }
 }
 
 export interface TokenPayload {
@@ -50,7 +83,10 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return crypto.timingSafeEqual(expected, derived);
 }
 
-export function signToken(payload: Omit<TokenPayload, 'exp'>, ttlHours = 24): string {
+export function signToken(
+  payload: Omit<TokenPayload, 'exp'>,
+  ttlHours = SESSION_TTL_HOURS
+): string {
   const fullPayload: TokenPayload = {
     ...payload,
     exp: Date.now() + ttlHours * 3600 * 1000,
@@ -87,14 +123,108 @@ export function verifyToken(token: string): TokenPayload | null {
   }
 }
 
-export function extractBearerPayload(req: Request): TokenPayload | null {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  const payload = verifyToken(token);
-  if (!payload) return null;
+export function parseCookies(req: Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  if (!raw) return {};
+  const out: Record<string, string> = {};
+  for (const part of raw.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
 
-  // Refresh live status/authorId from DB for non-admin accounts
+function isHttpsRequest(req: Request): boolean {
+  const forwarded = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure || forwarded === 'https');
+}
+
+export function setSessionCookie(
+  req: Request,
+  res: Response,
+  scope: 'user' | 'admin',
+  token: string
+): void {
+  const name = scope === 'admin' ? ADMIN_SESSION_COOKIE : USER_SESSION_COOKIE;
+  const attrs = [`Max-Age=${SESSION_TTL_SECONDS}`, 'Path=/', 'HttpOnly'];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', `${name}=${encodeURIComponent(token)}; ${attrs.join('; ')}`);
+}
+
+export function clearSessionCookie(
+  req: Request,
+  res: Response,
+  scope: 'user' | 'admin'
+): void {
+  const name = scope === 'admin' ? ADMIN_SESSION_COOKIE : USER_SESSION_COOKIE;
+  const attrs = [
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    'Path=/',
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', `${name}=; ${attrs.join('; ')}`);
+}
+
+export function hasSessionCookies(req: Request): boolean {
+  const cookies = parseCookies(req);
+  return Boolean(cookies[USER_SESSION_COOKIE] || cookies[ADMIN_SESSION_COOKIE]);
+}
+
+export function hasValidCsrfProtection(req: Request): boolean {
+  const xrw = String(req.headers['x-requested-with'] || '').trim().toLowerCase();
+  const hasCustomHeader = xrw === 'xmlhttprequest' || xrw === 'fetch';
+
+  const origin = String(req.headers.origin || '').trim();
+  if (origin && origin !== 'null') {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const allowedHosts = new Set<string>();
+      const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const host = String(req.headers.host || '').trim().toLowerCase();
+      if (forwardedHost) allowedHosts.add(forwardedHost);
+      if (host) allowedHosts.add(host);
+      if (process.env.APP_URL) {
+        try {
+          allowedHosts.add(new URL(process.env.APP_URL).host.toLowerCase());
+        } catch {
+          // ignore malformed APP_URL
+        }
+      }
+      return allowedHosts.has(originHost);
+    } catch {
+      return false;
+    }
+  }
+
+  return hasCustomHeader;
+}
+
+function hydrateVerifiedPayload(payload: TokenPayload | null): TokenPayload | null {
+  if (!payload) return null;
   if (payload.role !== 'admin') {
     const db = getDb();
     const user = db.users.find((u) => u.id === payload.sub);
@@ -106,8 +236,61 @@ export function extractBearerPayload(req: Request): TokenPayload | null {
       name: user.name,
     };
   }
-
   return payload;
+}
+
+export function extractUserCookiePayload(req: Request): TokenPayload | null {
+  const cookies = parseCookies(req);
+  const raw = cookies[USER_SESSION_COOKIE];
+  if (!raw) return null;
+  const payload = hydrateVerifiedPayload(verifyToken(raw));
+  if (!payload || payload.role === 'admin') return null;
+  return payload;
+}
+
+export function extractAdminCookiePayload(req: Request): TokenPayload | null {
+  const cookies = parseCookies(req);
+  const raw = cookies[ADMIN_SESSION_COOKIE];
+  if (!raw) return null;
+  const payload = hydrateVerifiedPayload(verifyToken(raw));
+  if (!payload || payload.role !== 'admin') return null;
+  return payload;
+}
+
+export function extractBearerPayload(
+  req: Request,
+  explicitScope?: 'user' | 'admin' | 'any'
+): TokenPayload | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const payload = hydrateVerifiedPayload(verifyToken(token));
+    if (payload) {
+      if (explicitScope === 'admin' && payload.role !== 'admin') return null;
+      return payload;
+    }
+  }
+
+  const headerScopeRaw = String(req.headers['x-auth-scope'] || '')
+    .trim()
+    .toLowerCase();
+  const inferredScope: 'user' | 'admin' | 'any' =
+    explicitScope ||
+    (headerScopeRaw === 'admin' || headerScopeRaw === 'user' || headerScopeRaw === 'any'
+      ? headerScopeRaw
+      : req.path.startsWith('/admin') ||
+          req.path.startsWith('/dashboard') ||
+          req.path.startsWith('/scraper')
+        ? 'admin'
+        : 'user');
+
+  if (inferredScope === 'admin') {
+    return extractAdminCookiePayload(req);
+  }
+  if (inferredScope === 'any') {
+    return extractUserCookiePayload(req) || extractAdminCookiePayload(req);
+  }
+  return extractUserCookiePayload(req);
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -133,7 +316,7 @@ export function requireAdmin(
   res: Response,
   next: NextFunction
 ): void {
-  const payload = extractBearerPayload(req);
+  const payload = extractBearerPayload(req, 'admin');
   if (!payload || payload.role !== 'admin') {
     res.status(403).json({ error: 'Administrator access required.' });
     return;
@@ -147,7 +330,13 @@ export function requireApprovedAuthorOrAdmin(
   res: Response,
   next: NextFunction
 ): void {
-  const payload = extractBearerPayload(req);
+  const headerScope = String(req.headers['x-auth-scope'] || '')
+    .trim()
+    .toLowerCase();
+  const payload = extractBearerPayload(
+    req,
+    headerScope === 'admin' || headerScope === 'user' ? headerScope : 'any'
+  );
   if (!payload) {
     res.status(401).json({ error: 'Sign in required to publish or manage chapters.' });
     return;

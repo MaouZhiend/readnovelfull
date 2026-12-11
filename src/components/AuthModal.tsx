@@ -1,7 +1,7 @@
 import { BookOpen, Clock, PenTool, X } from 'lucide-react';
 import { useState } from 'react';
 import type { UserAccount } from '../types';
-import { api, setUserToken } from '../utils/api';
+import { api, setSessionCacheScope, setUserToken } from '../utils/api';
 
 interface AuthModalProps {
   open: boolean;
@@ -39,6 +39,7 @@ export function AuthModal({
       if (mode === 'login') {
         const res = await api.login({ email, password });
         setUserToken(res.token);
+        setSessionCacheScope('user', res.user.id);
         onAuthenticated(res.user);
         onClose();
       } else {
@@ -51,6 +52,7 @@ export function AuthModal({
           bio: role === 'author' ? bio : undefined,
         });
         setUserToken(res.token);
+        setSessionCacheScope('user', res.user.id);
         onAuthenticated(res.user);
         if (res.user.status === 'pending') {
           setInfoMessage(res.message);
