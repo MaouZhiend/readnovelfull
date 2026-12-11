@@ -6,6 +6,7 @@ import type {
   Author,
   Chapter,
   CommentItem,
+  DiceBearStyleId,
   Novel,
   ReaderNotification,
   ReadingHistoryItem,
@@ -23,6 +24,8 @@ export interface StoredUser {
   role: UserRole;
   status: AccountStatus;
   authorId?: string;
+  avatarStyle?: DiceBearStyleId;
+  avatarSeed?: string;
   specialty?: string;
   bio?: string;
   isPaidMember?: boolean;
@@ -48,6 +51,12 @@ export function toPublicUser(user: StoredUser): UserAccount {
   const activeVip = isVipActive(user);
   const expMs = user.vipExpiresAt ? new Date(user.vipExpiresAt).getTime() : NaN;
   const vipExpired = Boolean(user.isPaidMember && user.vipExpiresAt && !Number.isNaN(expMs) && expMs <= Date.now());
+  const defaultAvatarStyle: DiceBearStyleId =
+    user.role === 'admin'
+      ? 'bottts-neutral'
+      : user.role === 'author'
+      ? 'lorelei'
+      : 'adventurer';
   return {
     id: user.id,
     name: user.name,
@@ -55,6 +64,8 @@ export function toPublicUser(user: StoredUser): UserAccount {
     role: user.role,
     status: user.status,
     authorId: user.authorId,
+    avatarStyle: user.avatarStyle || defaultAvatarStyle,
+    avatarSeed: user.avatarSeed || user.id || user.email || user.name,
     specialty: user.specialty,
     bio: user.bio,
     isPaidMember: activeVip,
@@ -74,6 +85,8 @@ export interface DatabaseSchema {
   adminCredentialHash?: string;
   adminFollowedNovelIds?: string[];
   adminTranslateLanguage?: string;
+  adminAvatarStyle?: DiceBearStyleId;
+  adminAvatarSeed?: string;
   migratedAdSlotsV2?: boolean;
   settings: SiteSettings;
   ads: AdItem[];

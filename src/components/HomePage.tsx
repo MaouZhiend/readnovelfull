@@ -19,6 +19,7 @@ import type {
   SiteLanguage,
 } from '../types';
 import { formatNumber, formatRelativeTime } from '../utils/api';
+import { AccountAvatar } from './AccountAvatar';
 import { AdSlotBanner } from './AdSlotBanner';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
@@ -924,18 +925,7 @@ export function HomePage({
           {spotlightAuthor && (
             <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center gap-3">
-                {spotlightAuthor.avatarUrl ? (
-                  <img
-                    src={spotlightAuthor.avatarUrl}
-                    alt={spotlightAuthor.name}
-                    referrerPolicy="no-referrer"
-                    className="h-12 w-12 rounded-full object-cover border border-slate-200 dark:border-slate-700"
-                  />
-                ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-600 text-sm font-bold text-white">
-                    {spotlightAuthor.name.slice(0, 2)}
-                  </div>
-                )}
+                <AccountAvatar author={spotlightAuthor} size="lg" />
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
                     {t.home.authorSpotlight}

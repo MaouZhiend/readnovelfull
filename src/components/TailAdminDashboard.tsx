@@ -71,6 +71,7 @@ import {
   setSessionCacheScope,
 } from '../utils/api';
 import { TRANSLATE_LANGUAGES } from '../utils/translateLanguages';
+import { AccountAvatar } from './AccountAvatar';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
 
@@ -248,6 +249,7 @@ export function TailAdminDashboard({
   const [adminSubmitting, setAdminSubmitting] = useState(false);
 
   // Admin Data
+  const [adminMe, setAdminMe] = useState<UserAccount | null>(null);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [jobs, setJobs] = useState<ScraperJob[]>([]);
   const [adminUsers, setAdminUsers] = useState<UserAccount[]>([]);
@@ -477,8 +479,11 @@ export function TailAdminDashboard({
       setFullCrawlStatus(crawlRes.crawl);
       setCronStatus(cronRes.cron);
       setCacheStatus(cacheRes.cache);
-      if (meRes.user?.preferredTranslateLanguage) {
-        setAdminTranslateLang(meRes.user.preferredTranslateLanguage);
+      if (meRes.user) {
+        setAdminMe(meRes.user);
+        if (meRes.user.preferredTranslateLanguage) {
+          setAdminTranslateLang(meRes.user.preferredTranslateLanguage);
+        }
       }
     } catch (err) {
       if (err instanceof Error && err.message.toLowerCase().includes('administrator')) {
@@ -1844,6 +1849,20 @@ export function TailAdminDashboard({
               <BookOpen className="h-3.5 w-3.5" />
               View Reader Site
             </button>
+
+            <div className="hidden lg:flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 py-1 pr-2.5 pl-1 dark:border-slate-700 dark:bg-slate-800">
+              <AccountAvatar
+                user={adminMe}
+                name="Administrator"
+                seed={adminMe?.avatarSeed || 'admin-root'}
+                style={adminMe?.avatarStyle || 'bottts-neutral'}
+                role="admin"
+                size="sm"
+              />
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Admin
+              </span>
+            </div>
 
             <button
               type="button"
@@ -3831,12 +3850,17 @@ export function TailAdminDashboard({
                       filteredAdminUsers.map((u) => (
                         <tr key={u.id}>
                           <td className="px-4 py-3">
-                            <p className="font-semibold text-slate-900 dark:text-white">
-                              {u.name}
-                            </p>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {u.email}
-                            </p>
+                            <div className="flex items-center gap-2.5">
+                              <AccountAvatar user={u} size="md" />
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-slate-900 dark:text-white">
+                                  {u.name}
+                                </p>
+                                <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                                  {u.email}
+                                </p>
+                              </div>
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-xs font-medium capitalize text-slate-700 dark:text-slate-300">
                             {u.role === 'author' ? 'Penulis' : 'Pembaca'}
@@ -4189,8 +4213,13 @@ export function TailAdminDashboard({
                       userManagerRows.map((u) => (
                         <tr key={u.id}>
                           <td className="px-4 py-3">
-                            <p className="font-semibold text-slate-900 dark:text-white">{u.name}</p>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
+                            <div className="flex items-center gap-2.5">
+                              <AccountAvatar user={u} size="md" />
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-slate-900 dark:text-white">{u.name}</p>
+                                <p className="truncate text-xs text-slate-500 dark:text-slate-400">{u.email}</p>
+                              </div>
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-xs font-medium text-slate-700 dark:text-slate-300">
                             {u.role === 'author' ? 'Penulis' : 'Pembaca'}

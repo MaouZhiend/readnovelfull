@@ -287,6 +287,8 @@ export const api = {
     name?: string;
     bio?: string;
     specialty?: string;
+    avatarStyle?: string;
+    avatarSeed?: string;
     preferredTranslateLanguage?: string;
     currentPassword?: string;
     newPassword?: string;
@@ -297,7 +299,11 @@ export const api = {
     });
   },
 
-  updateAdminPreferences(payload: { preferredTranslateLanguage: string }) {
+  updateAdminPreferences(payload: {
+    preferredTranslateLanguage?: string;
+    avatarStyle?: string;
+    avatarSeed?: string;
+  }) {
     return request<{ user: UserAccount }>('/api/admin/preferences', {
       method: 'PATCH',
       useAdminToken: true,

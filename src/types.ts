@@ -15,6 +15,17 @@ export type AdSlotType =
 
 export type AdFormat = 'banner' | 'script';
 export type PopularTimeframe = 'today' | 'week' | 'month' | 'all';
+export type DiceBearStyleId =
+  | 'adventurer'
+  | 'avataaars'
+  | 'bottts-neutral'
+  | 'fun-emoji'
+  | 'lorelei'
+  | 'micah'
+  | 'notionists'
+  | 'open-peeps'
+  | 'pixel-art'
+  | 'thumbs';
 
 export interface SiteSettings {
   siteTitle: string;
@@ -60,6 +71,8 @@ export interface UserAccount {
   role: UserRole;
   status: AccountStatus;
   authorId?: string;
+  avatarStyle?: DiceBearStyleId;
+  avatarSeed?: string;
   specialty?: string;
   bio?: string;
   isPaidMember?: boolean;
@@ -83,6 +96,8 @@ export interface CommentItem {
   userId: string;
   userName: string;
   userRole: UserRole;
+  avatarStyle?: DiceBearStyleId;
+  avatarSeed?: string;
   isPaidMember?: boolean;
   body: string;
   createdAt: string;
@@ -93,6 +108,8 @@ export interface Author {
   name: string;
   handle: string;
   avatarUrl: string;
+  avatarStyle?: DiceBearStyleId;
+  avatarSeed?: string;
   bio: string;
   specialty: string;
   location: string;

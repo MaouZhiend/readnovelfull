@@ -6,21 +6,26 @@ import {
   Languages,
   Lock,
   LogIn,
+  RefreshCw,
   Save,
   Settings,
+  Sparkles,
   Trash2,
   User,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getStrings } from '../i18n';
 import type {
+  DiceBearStyleId,
   NovelWithMeta,
   ReadingHistoryItem,
   SiteLanguage,
   UserAccount,
 } from '../types';
 import { api, formatRelativeTime } from '../utils/api';
+import { DICEBEAR_STYLES, normalizeDiceBearStyle } from '../utils/avatar';
 import { TRANSLATE_LANGUAGES } from '../utils/translateLanguages';
+import { AccountAvatar } from './AccountAvatar';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
 
@@ -62,6 +67,12 @@ export function UserAccountView({
   const [name, setName] = useState(currentUser?.name || '');
   const [bio, setBio] = useState(currentUser?.bio || '');
   const [specialty, setSpecialty] = useState(currentUser?.specialty || '');
+  const [avatarStyle, setAvatarStyle] = useState<DiceBearStyleId>(() =>
+    normalizeDiceBearStyle(currentUser?.avatarStyle, currentUser?.role)
+  );
+  const [avatarSeed, setAvatarSeed] = useState(
+    currentUser?.avatarSeed || currentUser?.id || currentUser?.email || 'katharealm'
+  );
   const [preferredTranslateLanguage, setPreferredTranslateLanguage] = useState(
     currentUser?.preferredTranslateLanguage || 'site'
   );
@@ -81,6 +92,8 @@ export function UserAccountView({
       setName(currentUser.name || '');
       setBio(currentUser.bio || '');
       setSpecialty(currentUser.specialty || '');
+      setAvatarStyle(normalizeDiceBearStyle(currentUser.avatarStyle, currentUser.role));
+      setAvatarSeed(currentUser.avatarSeed || currentUser.id || currentUser.email || currentUser.name);
       setPreferredTranslateLanguage(currentUser.preferredTranslateLanguage || 'site');
     }
   }, [currentUser]);
@@ -96,6 +109,8 @@ export function UserAccountView({
       if (currentUser.role === 'admin') {
         const res = await api.updateAdminPreferences({
           preferredTranslateLanguage,
+          avatarStyle,
+          avatarSeed: avatarSeed.trim() || 'admin-root',
         });
         onUserUpdated(res.user);
         setStatusMsg({ type: 'success', text: t.account.profileSaved });
@@ -104,6 +119,8 @@ export function UserAccountView({
           name: name.trim(),
           bio: bio.trim(),
           specialty: currentUser.role === 'author' ? specialty.trim() : undefined,
+          avatarStyle,
+          avatarSeed: avatarSeed.trim() || currentUser.id,
           preferredTranslateLanguage,
           currentPassword: newPassword.trim() ? currentPassword : undefined,
           newPassword: newPassword.trim() || undefined,
@@ -163,9 +180,7 @@ export function UserAccountView({
       {/* User Summary Header */}
       <div className="mb-6 flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-6 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-4">
-          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-indigo-600 font-serif text-xl font-bold text-white">
-            {currentUser.name.slice(0, 2).toUpperCase()}
-          </div>
+          <AccountAvatar user={currentUser} size="xl" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-serif text-xl font-bold text-slate-900 sm:text-2xl dark:text-white">
@@ -444,6 +459,70 @@ export function UserAccountView({
           onSubmit={handleSaveProfile}
           className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
         >
+          {/* DiceBear Avatar Customizer */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3.5">
+                <AccountAvatar
+                  name={currentUser.name}
+                  seed={avatarSeed}
+                  style={avatarStyle}
+                  role={currentUser.role}
+                  size="xl"
+                />
+                <div>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    {language === 'id' ? 'Avatar Akun (DiceBear)' : 'Account Avatar (DiceBear)'}
+                  </span>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {language === 'id'
+                      ? 'Dipakai di profil akun dan semua komentar Anda.'
+                      : 'Displayed on your account profile and across your comments.'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setAvatarSeed(`${currentUser.id}-${Math.random().toString(36).slice(2, 8)}`)
+                }
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {language === 'id' ? 'Acak Avatar' : 'Randomize'}
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {DICEBEAR_STYLES.map((st) => {
+                const selected = avatarStyle === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setAvatarStyle(st.id)}
+                    className={`flex cursor-pointer items-center gap-2 rounded-lg border p-2 text-left text-xs font-medium transition-colors ${
+                      selected
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/50 dark:text-indigo-300'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <AccountAvatar
+                      name={st.label}
+                      seed={avatarSeed}
+                      style={st.id}
+                      role={currentUser.role}
+                      size="sm"
+                    />
+                    <span className="truncate">{st.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getStrings } from '../i18n';
 import type { CommentItem, SiteLanguage, UserAccount } from '../types';
 import { api, formatRelativeTime } from '../utils/api';
+import { AccountAvatar } from './AccountAvatar';
 
 const COMMENT_EMOTICONS = [
   '😀', '😁', '😂', '🤣', '😊', '😍', '🥰',
@@ -154,12 +155,15 @@ export function CommentSection({
       {/* Composer (Only signed-in Reader, Author, or Administrator) */}
       {currentUser ? (
         <form onSubmit={handleSubmit} className="mb-6 space-y-3">
-          <div className="flex items-center gap-2 text-xs opacity-75">
-            <span className="font-semibold">{currentUser.name}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-medium text-indigo-600 dark:text-indigo-400">
-              {roleLabel(currentUser.role)}
-            </span>
+          <div className="flex items-center gap-2.5 text-xs">
+            <AccountAvatar user={currentUser} size="sm" />
+            <div className="flex items-center gap-2 opacity-85">
+              <span className="font-semibold">{currentUser.name}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-indigo-600 dark:text-indigo-400">
+                {roleLabel(currentUser.role)}
+              </span>
+            </div>
           </div>
 
           <textarea
@@ -277,47 +281,59 @@ export function CommentSection({
                     : 'rounded-lg border border-slate-200 p-4 dark:border-slate-800'
                 }
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-bold">{comment.userName}</span>
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        comment.userRole === 'admin'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : comment.userRole === 'author'
-                          ? 'text-indigo-600 dark:text-indigo-400'
-                          : 'opacity-70'
-                      }`}
-                    >
-                      {roleLabel(comment.userRole)}
-                    </span>
-                    {comment.isPaidMember && (
-                      <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                        <Crown className="h-3 w-3" />
-                        VIP
-                      </span>
-                    )}
-                    <span className="opacity-35">·</span>
-                    <span className="font-mono text-[11px] opacity-60 tabular-nums">
-                      {formatRelativeTime(comment.createdAt)}
-                    </span>
+                <div className="flex items-start gap-3">
+                  <AccountAvatar
+                    name={comment.userName}
+                    seed={comment.avatarSeed || comment.userId || comment.userName}
+                    style={comment.avatarStyle}
+                    role={comment.userRole}
+                    size="md"
+                    className="mt-0.5"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold">{comment.userName}</span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            comment.userRole === 'admin'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : comment.userRole === 'author'
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'opacity-70'
+                          }`}
+                        >
+                          {roleLabel(comment.userRole)}
+                        </span>
+                        {comment.isPaidMember && (
+                          <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                            <Crown className="h-3 w-3" />
+                            VIP
+                          </span>
+                        )}
+                        <span className="opacity-35">·</span>
+                        <span className="font-mono text-[11px] opacity-60 tabular-nums">
+                          {formatRelativeTime(comment.createdAt)}
+                        </span>
+                      </div>
+
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(comment.id)}
+                          aria-label={t.comments.deleteLabel}
+                          className="cursor-pointer opacity-55 hover:text-rose-600 hover:opacity-100 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed opacity-90">
+                      {comment.body}
+                    </p>
                   </div>
-
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(comment.id)}
-                      aria-label={t.comments.deleteLabel}
-                      className="cursor-pointer opacity-55 hover:text-rose-600 hover:opacity-100 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                 </div>
-
-                <p className="mt-2 whitespace-pre-line text-sm leading-relaxed opacity-90">
-                  {comment.body}
-                </p>
               </div>
             );
           })}

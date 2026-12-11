@@ -10,6 +10,7 @@ import {
 import { useEffect, useState } from 'react';
 import type { Author, ChapterSummary, NovelWithMeta } from '../types';
 import { api, formatNumber, formatRelativeTime } from '../utils/api';
+import { AccountAvatar } from './AccountAvatar';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
 
@@ -155,18 +156,7 @@ export function AuthorProfileView({
                     : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700'
                 }`}
               >
-                {a.avatarUrl ? (
-                  <img
-                    src={a.avatarUrl}
-                    alt={a.name}
-                    referrerPolicy="no-referrer"
-                    className="h-14 w-14 shrink-0 rounded-full object-cover border border-slate-200 dark:border-slate-700"
-                  />
-                ) : (
-                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-base font-bold text-white">
-                    {a.name.slice(0, 2)}
-                  </div>
-                )}
+                <AccountAvatar author={a} size="xl" />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
                     {a.name}
@@ -194,18 +184,12 @@ export function AuthorProfileView({
         <section className="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-6 border-b border-slate-200 pb-6 md:flex-row md:items-start md:justify-between dark:border-slate-800">
             <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-              {activeAuthor.avatarUrl ? (
-                <img
-                  src={activeAuthor.avatarUrl}
-                  alt={activeAuthor.name}
-                  referrerPolicy="no-referrer"
-                  className="h-24 w-24 shrink-0 rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
-                />
-              ) : (
-                <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-2xl font-bold text-white">
-                  {activeAuthor.name.slice(0, 2)}
-                </div>
-              )}
+              <AccountAvatar
+                author={activeAuthor}
+                size="xl"
+                rounded="xl"
+                className="h-24 w-24"
+              />
 
               <div>
                 <div className="flex flex-wrap items-center gap-2">

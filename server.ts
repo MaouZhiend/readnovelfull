@@ -60,6 +60,7 @@ import type {
   ChapterSummary,
   CommentItem,
   DashboardStats,
+  DiceBearStyleId,
   FullCrawlLogItem,
   FullCrawlStatus,
   Novel,
@@ -228,6 +229,39 @@ function sanitizeAssetOrImageUrl(raw?: string): string {
   if (/^\/uploads\/[a-zA-Z0-9._-]+$/.test(trimmed)) return trimmed;
   if (/^\/src\/[a-zA-Z0-9/._-]+$/.test(trimmed)) return trimmed;
   return sanitizeImageUrl(trimmed);
+}
+
+const ALLOWED_DICEBEAR_STYLE_IDS = new Set<DiceBearStyleId>([
+  'adventurer',
+  'avataaars',
+  'bottts-neutral',
+  'fun-emoji',
+  'lorelei',
+  'micah',
+  'notionists',
+  'open-peeps',
+  'pixel-art',
+  'thumbs',
+]);
+
+function buildAdminPublicUser(
+  db: ReturnType<typeof getDb>,
+  id = 'admin-root',
+  name = 'Administrator',
+  email = 'admin@katharealm.local'
+) {
+  return {
+    id,
+    name,
+    email,
+    role: 'admin' as const,
+    status: 'active' as const,
+    avatarStyle: (db.adminAvatarStyle || 'bottts-neutral') as DiceBearStyleId,
+    avatarSeed: db.adminAvatarSeed || 'admin-root',
+    preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
+    followedNovelIds: db.adminFollowedNovelIds || [],
+    createdAt: new Date().toISOString(),
+  };
 }
 
 function isRequestFromPaidMember(req: express.Request): boolean {
@@ -452,16 +486,7 @@ async function startServer() {
 
     const userRecord = userPayload ? db.users.find((u) => u.id === userPayload.sub) : undefined;
     const adminUser = adminPayload
-      ? {
-          id: adminPayload.sub,
-          name: adminPayload.name,
-          email: adminPayload.email,
-          role: 'admin' as const,
-          status: 'active' as const,
-          preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
-          followedNovelIds: db.adminFollowedNovelIds || [],
-          createdAt: new Date().toISOString(),
-        }
+      ? buildAdminPublicUser(db, adminPayload.sub, adminPayload.name, adminPayload.email)
       : null;
 
     res.json({
@@ -489,16 +514,7 @@ async function startServer() {
     if (payload.role === 'admin') {
       const db = getDb();
       res.json({
-        user: {
-          id: payload.sub,
-          name: payload.name,
-          email: payload.email,
-          role: 'admin',
-          status: 'active',
-          preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
-          followedNovelIds: db.adminFollowedNovelIds || [],
-          createdAt: new Date().toISOString(),
-        },
+        user: buildAdminPublicUser(db, payload.sub, payload.name, payload.email),
       });
       return;
     }
@@ -512,16 +528,7 @@ async function startServer() {
     const db = getDb();
     if (req.auth?.role === 'admin') {
       res.json({
-        user: {
-          id: req.auth.sub,
-          name: req.auth.name,
-          email: req.auth.email,
-          role: 'admin',
-          status: 'active',
-          preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
-          followedNovelIds: db.adminFollowedNovelIds || [],
-          createdAt: new Date().toISOString(),
-        },
+        user: buildAdminPublicUser(db, req.auth.sub, req.auth.name, req.auth.email),
       });
       return;
     }
@@ -549,6 +556,8 @@ async function startServer() {
       name,
       bio,
       specialty,
+      avatarStyle,
+      avatarSeed,
       preferredTranslateLanguage,
       currentPassword,
       newPassword,
@@ -556,6 +565,8 @@ async function startServer() {
       name?: string;
       bio?: string;
       specialty?: string;
+      avatarStyle?: string;
+      avatarSeed?: string;
       preferredTranslateLanguage?: string;
       currentPassword?: string;
       newPassword?: string;
@@ -576,6 +587,25 @@ async function startServer() {
 
     if (typeof specialty === 'string') {
       user.specialty = specialty.trim().slice(0, 120);
+    }
+
+    let avatarUpdated = false;
+    if (typeof avatarStyle === 'string') {
+      const cleanStyle = avatarStyle.trim() as DiceBearStyleId;
+      if (!ALLOWED_DICEBEAR_STYLE_IDS.has(cleanStyle)) {
+        res.status(400).json({ error: 'Gaya avatar DiceBear tidak valid.' });
+        return;
+      }
+      user.avatarStyle = cleanStyle;
+      avatarUpdated = true;
+    }
+
+    if (typeof avatarSeed === 'string') {
+      const cleanSeed = avatarSeed.trim().slice(0, 80);
+      if (cleanSeed) {
+        user.avatarSeed = cleanSeed;
+        avatarUpdated = true;
+      }
     }
 
     if (typeof preferredTranslateLanguage === 'string') {
@@ -609,6 +639,11 @@ async function startServer() {
         author.name = user.name;
         if (user.bio !== undefined) author.bio = user.bio;
         if (user.specialty !== undefined) author.specialty = user.specialty;
+        if (avatarUpdated) {
+          author.avatarStyle = user.avatarStyle;
+          author.avatarSeed = user.avatarSeed || user.id;
+          author.avatarUrl = '';
+        }
       }
       db.novels.forEach((n) => {
         if (n.authorId === user.authorId) {
@@ -792,16 +827,7 @@ async function startServer() {
     const claimed = Boolean(db.adminCredentialHash);
     const adminPayload = extractBearerPayload(req, 'admin');
     const adminUser = adminPayload
-      ? {
-          id: adminPayload.sub,
-          name: adminPayload.name,
-          email: adminPayload.email,
-          role: 'admin' as const,
-          status: 'active' as const,
-          preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
-          followedNovelIds: db.adminFollowedNovelIds || [],
-          createdAt: new Date().toISOString(),
-        }
+      ? buildAdminPublicUser(db, adminPayload.sub, adminPayload.name, adminPayload.email)
       : null;
 
     res.json({
@@ -854,16 +880,7 @@ async function startServer() {
     res.status(201).json({
       token,
       expiresInSeconds: SESSION_TTL_SECONDS,
-      user: {
-        id: 'admin-root',
-        name: 'Administrator',
-        email: 'admin@katharealm.local',
-        role: 'admin',
-        status: 'active',
-        preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
-        followedNovelIds: db.adminFollowedNovelIds || [],
-        createdAt: new Date().toISOString(),
-      },
+      user: buildAdminPublicUser(db),
     });
   });
 
@@ -906,42 +923,46 @@ async function startServer() {
     res.json({
       token,
       expiresInSeconds: SESSION_TTL_SECONDS,
-      user: {
-        id: 'admin-root',
-        name: 'Administrator',
-        email: 'admin@katharealm.local',
-        role: 'admin',
-        status: 'active',
-        preferredTranslateLanguage: db.adminTranslateLanguage || 'site',
-        followedNovelIds: db.adminFollowedNovelIds || [],
-        createdAt: new Date().toISOString(),
-      },
+      user: buildAdminPublicUser(db),
     });
   });
 
   app.patch('/api/admin/preferences', requireAdmin, (req, res) => {
     const db = getDb();
-    const { preferredTranslateLanguage } = req.body as {
+    const { preferredTranslateLanguage, avatarStyle, avatarSeed } = req.body as {
       preferredTranslateLanguage?: string;
+      avatarStyle?: string;
+      avatarSeed?: string;
     };
-    const cleanLang = String(preferredTranslateLanguage || '').trim();
-    if (!ALLOWED_TRANSLATE_PREFERENCE_CODES.has(cleanLang)) {
-      res.status(400).json({ error: 'Pilihan bahasa terjemahan tidak valid.' });
-      return;
+
+    if (typeof preferredTranslateLanguage === 'string') {
+      const cleanLang = preferredTranslateLanguage.trim();
+      if (!ALLOWED_TRANSLATE_PREFERENCE_CODES.has(cleanLang)) {
+        res.status(400).json({ error: 'Pilihan bahasa terjemahan tidak valid.' });
+        return;
+      }
+      db.adminTranslateLanguage = cleanLang;
     }
-    db.adminTranslateLanguage = cleanLang;
+
+    if (typeof avatarStyle === 'string') {
+      const cleanStyle = avatarStyle.trim() as DiceBearStyleId;
+      if (!ALLOWED_DICEBEAR_STYLE_IDS.has(cleanStyle)) {
+        res.status(400).json({ error: 'Gaya avatar DiceBear tidak valid.' });
+        return;
+      }
+      db.adminAvatarStyle = cleanStyle;
+    }
+
+    if (typeof avatarSeed === 'string') {
+      const cleanSeed = avatarSeed.trim().slice(0, 80);
+      if (cleanSeed) {
+        db.adminAvatarSeed = cleanSeed;
+      }
+    }
+
     saveDb(db);
     res.json({
-      user: {
-        id: 'admin-root',
-        name: 'Administrator',
-        email: 'admin@katharealm.local',
-        role: 'admin',
-        status: 'active',
-        preferredTranslateLanguage: db.adminTranslateLanguage,
-        followedNovelIds: db.adminFollowedNovelIds || [],
-        createdAt: new Date().toISOString(),
-      },
+      user: buildAdminPublicUser(db),
     });
   });
 
@@ -2290,6 +2311,8 @@ async function startServer() {
     const novelId = String(req.query.novelId || '').trim();
     const chapterId = String(req.query.chapterId || '').trim();
 
+    const userMap = new Map(db.users.map((u) => [u.id, u]));
+
     const list = (db.comments || [])
       .filter((c) => {
         if (novelId && c.novelId !== novelId) return false;
@@ -2297,7 +2320,25 @@ async function startServer() {
         if (targetType === 'chapter' && chapterId && c.chapterId !== chapterId) return false;
         return true;
       })
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((c) => {
+        if (c.userRole === 'admin') {
+          return {
+            ...c,
+            avatarStyle: c.avatarStyle || db.adminAvatarStyle || 'bottts-neutral',
+            avatarSeed: c.avatarSeed || db.adminAvatarSeed || c.userId || 'admin-root',
+          };
+        }
+        const liveUser = userMap.get(c.userId);
+        return {
+          ...c,
+          avatarStyle:
+            liveUser?.avatarStyle ||
+            c.avatarStyle ||
+            (c.userRole === 'author' ? 'lorelei' : 'adventurer'),
+          avatarSeed: liveUser?.avatarSeed || c.avatarSeed || c.userId || c.userName,
+        };
+      });
 
     res.json({ comments: list });
   });
@@ -2346,6 +2387,15 @@ async function startServer() {
     const storedUser =
       req.auth.role !== 'admin' ? db.users.find((u) => u.id === req.auth?.sub) : undefined;
 
+    const resolvedAvatarStyle: DiceBearStyleId =
+      req.auth.role === 'admin'
+        ? db.adminAvatarStyle || 'bottts-neutral'
+        : storedUser?.avatarStyle || (req.auth.role === 'author' ? 'lorelei' : 'adventurer');
+    const resolvedAvatarSeed =
+      req.auth.role === 'admin'
+        ? db.adminAvatarSeed || 'admin-root'
+        : storedUser?.avatarSeed || storedUser?.id || req.auth.sub || req.auth.name;
+
     const newComment: CommentItem = {
       id: `comment-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       targetType: resolvedTarget,
@@ -2355,6 +2405,8 @@ async function startServer() {
       userId: req.auth.sub,
       userName: storedUser?.name || req.auth.name || 'User',
       userRole: req.auth.role,
+      avatarStyle: resolvedAvatarStyle,
+      avatarSeed: resolvedAvatarSeed,
       isPaidMember: isVipActive(storedUser),
       body: cleanBody.slice(0, 1000),
       createdAt: new Date().toISOString(),

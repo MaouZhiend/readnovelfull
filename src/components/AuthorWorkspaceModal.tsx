@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { NovelWithMeta, SiteLanguage, UserAccount } from '../types';
 import { api } from '../utils/api';
 import { TRANSLATE_LANGUAGES } from '../utils/translateLanguages';
+import { AccountAvatar } from './AccountAvatar';
 
 interface AuthorWorkspaceModalProps {
   open: boolean;
@@ -181,15 +182,19 @@ export function AuthorWorkspaceModal({
     >
       <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
-          <div>
-            <h2 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
-              {language === 'id' ? 'Workspace Penulis Terverifikasi' : 'Verified Author Workspace'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {language === 'id'
-                ? 'Kelola novel Anda dan terbitkan bab baru langsung ke pembaca.'
-                : 'Manage your series and publish new chapters directly to readers.'}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <AccountAvatar user={user} size="md" />
+            <div className="min-w-0">
+              <h2 className="font-serif text-lg font-bold text-slate-900 dark:text-white">
+                {language === 'id' ? 'Workspace Penulis Terverifikasi' : 'Verified Author Workspace'}
+              </h2>
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                {user.name} ·{' '}
+                {language === 'id'
+                  ? 'Kelola novel dan terbitkan bab baru langsung ke pembaca.'
+                  : 'Manage your series and publish new chapters directly to readers.'}
+              </p>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
