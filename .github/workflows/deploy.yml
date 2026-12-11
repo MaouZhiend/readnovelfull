@@ -44,6 +44,7 @@ jobs:
           [ -f metadata.json ] && cp metadata.json release-bundle/ || true
           [ -d public ] && cp -r public release-bundle/ || true
           [ -d src/assets ] && mkdir -p release-bundle/src && cp -r src/assets release-bundle/src/ || true
+          mkdir -p release-bundle/src && cp -r src/utils release-bundle/src/
           [ -f package-lock.json ] && cp package-lock.json release-bundle/ || true
           tar -czf readnovel-release.tar.gz -C release-bundle .
 
