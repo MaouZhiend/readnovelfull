@@ -27,10 +27,17 @@ import {
   type ScrapeFetchOptions,
 } from './server/scraper.ts';
 import {
+  deleteAllNovelChapterContents,
+  deleteChapterContent,
+  flushPendingDbSave,
+  getChapterContent,
   getDb,
   getDayKey,
   isVipActive,
+  saveChapterContent,
   saveDb,
+  saveNovelChaptersBatch,
+  scheduleSaveDb,
   slugify,
   type StoredUser,
   toPublicUser,
@@ -358,6 +365,7 @@ async function startServer() {
     }
 
     const isPublicCacheable =
+      pathOnly === '/bootstrap' ||
       pathOnly === '/novels' ||
       pathOnly.startsWith('/novels/') ||
       pathOnly === '/authors' ||
@@ -1253,22 +1261,31 @@ async function startServer() {
     res.status(201).json({ url: `/uploads/${filename}` });
   });
 
-  // List novels with author & latest chapters
-  app.get('/api/novels', (req, res) => {
-    const db = getDb();
-    const followedSet = getFollowedNovelSetForRequest(req);
-    const q = String(req.query.q || '').trim().toLowerCase();
-    const genre = String(req.query.genre || '').trim().toLowerCase();
-    const status = String(req.query.status || '').trim();
-    const sort = String(req.query.sort || 'updated');
+  function buildPublishedChapterMap(db: ReturnType<typeof getDb>) {
+    const byNovel = new Map<string, Chapter[]>();
+    for (const ch of db.chapters) {
+      if (ch.status !== 'published') continue;
+      const list = byNovel.get(ch.novelId);
+      if (list) {
+        list.push(ch);
+      } else {
+        byNovel.set(ch.novelId, [ch]);
+      }
+    }
+    for (const list of byNovel.values()) {
+      list.sort((a, b) => b.number - a.number);
+    }
+    return byNovel;
+  }
 
-    const enriched: NovelWithMeta[] = db.novels.map((novel) => {
-      const author =
-        db.authors.find((a) => a.id === novel.authorId) || db.authors[0];
-      const publishedChapters = db.chapters
-        .filter((c) => c.novelId === novel.id && c.status === 'published')
-        .sort((a, b) => b.number - a.number);
+  function buildEnrichedNovels(db: ReturnType<typeof getDb>, followedSet: Set<string>): NovelWithMeta[] {
+    const authorById = new Map(db.authors.map((a) => [a.id, a]));
+    const fallbackAuthor = db.authors[0];
+    const chaptersByNovel = buildPublishedChapterMap(db);
 
+    return db.novels.map((novel) => {
+      const author = authorById.get(novel.authorId) || fallbackAuthor;
+      const publishedChapters = chaptersByNovel.get(novel.id) || [];
       return {
         ...novel,
         isBookmarked: followedSet.has(novel.id),
@@ -1278,6 +1295,67 @@ async function startServer() {
         popularStats: computePopularStats(novel),
       };
     });
+  }
+
+  function buildAuthorsWithStats(db: ReturnType<typeof getDb>) {
+    const chaptersByNovel = new Map<string, number>();
+    for (const ch of db.chapters) {
+      if (ch.status === 'published') {
+        chaptersByNovel.set(ch.novelId, (chaptersByNovel.get(ch.novelId) || 0) + 1);
+      }
+    }
+    const novelStatsByAuthor = new Map<string, { novelsCount: number; totalChapters: number; totalViews: number }>();
+    for (const novel of db.novels) {
+      const prev = novelStatsByAuthor.get(novel.authorId) || {
+        novelsCount: 0,
+        totalChapters: 0,
+        totalViews: 0,
+      };
+      prev.novelsCount += 1;
+      prev.totalChapters += chaptersByNovel.get(novel.id) || 0;
+      prev.totalViews += novel.views;
+      novelStatsByAuthor.set(novel.authorId, prev);
+    }
+    return db.authors.map((author) => {
+      const s = novelStatsByAuthor.get(author.id) || {
+        novelsCount: 0,
+        totalChapters: 0,
+        totalViews: 0,
+      };
+      return {
+        ...author,
+        novelsCount: s.novelsCount,
+        totalChapters: s.totalChapters,
+        totalViews: s.totalViews,
+      };
+    });
+  }
+
+  // Combined bootstrap payload for ultra-fast initial load
+  app.get('/api/bootstrap', (req, res) => {
+    const db = getDb();
+    const followedSet = getFollowedNovelSetForRequest(req);
+    const paid = isRequestFromPaidMember(req);
+    const novels = buildEnrichedNovels(db, followedSet).sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+    const authors = buildAuthorsWithStats(db);
+    const settings = paid ? { ...db.settings, footerCustomScript: '' } : db.settings;
+    const adsEnabled = paid ? false : db.settings.adsEnabled;
+    const ads = adsEnabled ? db.ads.filter((a) => a.active) : [];
+    res.json({ novels, authors, settings, adsEnabled, ads });
+  });
+
+  // List novels with author & latest chapters
+  app.get('/api/novels', (req, res) => {
+    const db = getDb();
+    const followedSet = getFollowedNovelSetForRequest(req);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const genre = String(req.query.genre || '').trim().toLowerCase();
+    const status = String(req.query.status || '').trim();
+    const sort = String(req.query.sort || 'updated');
+
+    const enriched = buildEnrichedNovels(db, followedSet);
 
     const filtered = enriched.filter((item) => {
       if (q) {
@@ -1603,6 +1681,7 @@ async function startServer() {
     db.chapters = db.chapters.filter((c) => c.novelId !== removed.id);
     db.readingHistory = db.readingHistory.filter((h) => h.novelId !== removed.id);
     db.notifications = db.notifications.filter((n) => n.novelId !== removed.id);
+    deleteAllNovelChapterContents(removed.id);
     saveDb(db);
     res.json({ ok: true });
   });
@@ -1627,9 +1706,9 @@ async function startServer() {
       return;
     }
 
-    const chapter = allPublished[chIndex];
-    // Increment view counts and daily popularity window
-    chapter.views += 1;
+    const chapterMeta = allPublished[chIndex];
+    // Increment view counts and daily popularity window (debounced async write so reading never stalls)
+    chapterMeta.views += 1;
     novel.views += 1;
     const todayKey = getDayKey(0);
     const cutoffKey = getDayKey(35);
@@ -1641,8 +1720,9 @@ async function startServer() {
     }
     nextDaily[todayKey] = (nextDaily[todayKey] || 0) + 1;
     novel.dailyViews = nextDaily;
-    saveDb(db);
+    scheduleSaveDb(db);
 
+    const content = getChapterContent(novel.id, chapterMeta.id, chapterMeta.content);
     const author = db.authors.find((a) => a.id === novel.authorId) || db.authors[0];
     const prevChapterNumber = chIndex > 0 ? allPublished[chIndex - 1].number : null;
     const nextChapterNumber =
@@ -1651,7 +1731,7 @@ async function startServer() {
     res.json({
       novel,
       author,
-      chapter,
+      chapter: { ...chapterMeta, content },
       prevChapterNumber,
       nextChapterNumber,
       chapters: allPublished.map(toChapterSummary),
@@ -1703,19 +1783,21 @@ async function startServer() {
     const now = new Date().toISOString();
     const chapterStatus = status === 'draft' ? 'draft' : 'published';
 
+    const chId = `ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newChapter: Chapter = {
-      id: `ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: chId,
       novelId: novel.id,
       number: nextNum,
       title: cleanTitle,
       slug: slugify(`chapter-${nextNum}-${cleanTitle}`),
-      content: paragraphs,
+      content: [],
       wordCount,
       status: chapterStatus,
       publishedAt: now,
       views: 0,
     };
 
+    saveChapterContent(novel.id, chId, paragraphs);
     db.chapters.push(newChapter);
     novel.updatedAt = now;
 
@@ -1727,7 +1809,7 @@ async function startServer() {
     }
 
     saveDb(db);
-    res.status(201).json({ chapter: newChapter, notification });
+    res.status(201).json({ chapter: { ...newChapter, content: paragraphs }, notification });
   });
 
   // Update chapter (Approved Author for own novel, or Admin)
@@ -1752,6 +1834,7 @@ async function startServer() {
       status?: 'published' | 'draft';
     };
 
+    const existingContent = getChapterContent(existing.novelId, existing.id, existing.content);
     const paragraphs =
       body.content !== undefined
         ? Array.isArray(body.content)
@@ -1760,7 +1843,7 @@ async function startServer() {
               .split(/\n\s*\n|\n/)
               .map((p) => p.trim())
               .filter(Boolean)
-        : existing.content;
+        : existingContent;
 
     const wordCount = paragraphs.join(' ').split(/\s+/).filter(Boolean).length;
     const nextStatus = body.status || existing.status;
@@ -1775,12 +1858,15 @@ async function startServer() {
           ? body.number
           : existing.number,
       title: body.title?.trim() || existing.title,
-      content: paragraphs,
+      content: [],
       wordCount,
       status: nextStatus,
       publishedAt: transitionedToPublished ? now : existing.publishedAt,
     };
 
+    if (body.content !== undefined) {
+      saveChapterContent(existing.novelId, existing.id, paragraphs);
+    }
     db.chapters[idx] = updated;
 
     const novel = db.novels.find((n) => n.id === existing.novelId);
@@ -1795,7 +1881,7 @@ async function startServer() {
     }
 
     saveDb(db);
-    res.json({ chapter: updated, notification });
+    res.json({ chapter: { ...updated, content: paragraphs }, notification });
   });
 
   // Fetch single chapter by ID (for editor)
@@ -1806,7 +1892,8 @@ async function startServer() {
       res.status(404).json({ error: 'Chapter not found' });
       return;
     }
-    res.json({ chapter });
+    const content = getChapterContent(chapter.novelId, chapter.id, chapter.content);
+    res.json({ chapter: { ...chapter, content } });
   });
 
   // Translate chapter title and paragraphs via server-side Gemini API
@@ -1817,6 +1904,7 @@ async function startServer() {
       res.status(404).json({ error: 'Chapter tidak ditemukan.' });
       return;
     }
+    const chapterParagraphs = getChapterContent(chapter.novelId, chapter.id, chapter.content);
 
     if (chapter.status !== 'published') {
       const auth = extractBearerPayload(req);
@@ -1865,10 +1953,10 @@ async function startServer() {
         contents: JSON.stringify({
           targetLanguage: targetName,
           title: chapter.title,
-          paragraphs: chapter.content,
+          paragraphs: chapterParagraphs,
         }),
         config: {
-          systemInstruction: `You are a professional literary webnovel translator. Translate the chapter title and every paragraph naturally and fluently into ${targetName}, preserving tone, character names, cultivation/fantasy terminology consistency, and dialogue formatting. Return JSON with translatedTitle and paragraphs array matching the exact number and order of input paragraphs (${chapter.content.length} paragraphs). Do not summarize or omit any paragraph.`,
+          systemInstruction: `You are a professional literary webnovel translator. Translate the chapter title and every paragraph naturally and fluently into ${targetName}, preserving tone, character names, cultivation/fantasy terminology consistency, and dialogue formatting. Return JSON with translatedTitle and paragraphs array matching the exact number and order of input paragraphs (${chapterParagraphs.length} paragraphs). Do not summarize or omit any paragraph.`,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1945,6 +2033,7 @@ async function startServer() {
       return;
     }
     db.chapters.splice(idx, 1);
+    deleteChapterContent(existing.novelId, existing.id);
     saveDb(db);
     res.json({ ok: true });
   });
@@ -1952,21 +2041,7 @@ async function startServer() {
   // Authors endpoints
   app.get('/api/authors', (_req, res) => {
     const db = getDb();
-    const authorsWithStats = db.authors.map((author) => {
-      const authorNovels = db.novels.filter((n) => n.authorId === author.id);
-      const novelIds = new Set(authorNovels.map((n) => n.id));
-      const totalChapters = db.chapters.filter(
-        (c) => novelIds.has(c.novelId) && c.status === 'published'
-      ).length;
-      const totalViews = authorNovels.reduce((sum, n) => sum + n.views, 0);
-      return {
-        ...author,
-        novelsCount: authorNovels.length,
-        totalChapters,
-        totalViews,
-      };
-    });
-    res.json({ authors: authorsWithStats });
+    res.json({ authors: buildAuthorsWithStats(db) });
   });
 
   app.get('/api/authors/:id', (req, res) => {
@@ -2571,27 +2646,32 @@ async function startServer() {
       }
 
       const importedList: Chapter[] = [];
+      const shardEntries: { chapterId: string; content: string[] }[] = [];
+      const existingNumsForNovel = new Set(
+        db.chapters.filter((existing) => existing.novelId === novel.id).map((c) => c.number)
+      );
       for (const ch of scrapedChapters) {
-        const exists = db.chapters.some(
-          (existing) => existing.novelId === novel.id && existing.number === ch.number
-        );
-        if (exists) continue;
+        if (existingNumsForNovel.has(ch.number)) continue;
+        existingNumsForNovel.add(ch.number);
+        const chId = `ch-${Date.now()}-${ch.number}-${Math.random().toString(36).slice(2, 5)}`;
         const newCh: Chapter = {
-          id: `ch-${Date.now()}-${ch.number}-${Math.random().toString(36).slice(2, 5)}`,
+          id: chId,
           novelId: novel.id,
           number: ch.number,
           title: ch.title,
           slug: slugify(`chapter-${ch.number}-${ch.title}`),
-          content: ch.paragraphs,
+          content: [],
           wordCount: ch.paragraphs.join(' ').split(/\s+/).filter(Boolean).length,
           status: 'published',
           publishedAt: now,
           views: 0,
           sourceUrl: ch.sourceUrl,
         };
+        shardEntries.push({ chapterId: chId, content: ch.paragraphs });
         db.chapters.push(newCh);
         importedList.push(newCh);
       }
+      saveNovelChaptersBatch(novel.id, shardEntries);
 
       if (importedList.length > 0) {
         const latest = importedList[importedList.length - 1];
@@ -2695,28 +2775,32 @@ async function startServer() {
     }
 
     // 4. Fetch and append ONLY the new chapters
-    const batch = await scrapeChaptersBatch(missing, 12, fetchOptions);
+    const batch = await scrapeChaptersBatch(missing, 10, fetchOptions);
     const now = new Date().toISOString();
     const added: Chapter[] = [];
+    const shardEntries: { chapterId: string; content: string[] }[] = [];
     for (const ch of batch.scraped) {
       if (existingNums.has(ch.number)) continue;
       existingNums.add(ch.number);
+      const chId = `ch-${Date.now()}-${ch.number}-${Math.random().toString(36).slice(2, 5)}`;
       const newCh: Chapter = {
-        id: `ch-${Date.now()}-${ch.number}-${Math.random().toString(36).slice(2, 5)}`,
+        id: chId,
         novelId: novel.id,
         number: ch.number,
         title: ch.title,
         slug: slugify(`chapter-${ch.number}-${ch.title}`),
-        content: ch.paragraphs,
+        content: [],
         wordCount: ch.paragraphs.join(' ').split(/\s+/).filter(Boolean).length,
         status: 'published',
         publishedAt: now,
         views: 0,
         sourceUrl: ch.sourceUrl,
       };
+      shardEntries.push({ chapterId: chId, content: ch.paragraphs });
       db.chapters.push(newCh);
       added.push(newCh);
     }
+    saveNovelChaptersBatch(novel.id, shardEntries);
 
     novel.lastScrapedAt = now;
     if (added.length > 0) {
@@ -2791,9 +2875,9 @@ async function startServer() {
     }
   });
 
-  // Full Web Scrape (Latest Release Novels page N -> page 1)
-  let fullCrawlStopRequested = false;
-  let fullCrawlState: FullCrawlStatus = {
+  // Full Web Scrape (Latest Release Novels page N -> page 1) with disk state persistence
+  const CRAWL_STATE_PATH = path.resolve(process.cwd(), 'data', 'full-crawl-state.json');
+  const DEFAULT_CRAWL_STATE: FullCrawlStatus = {
     state: 'idle',
     listingBaseUrl: 'https://readnovelfull.com/novel-list/latest-release-novel?page=125',
     startPage: 125,
@@ -2811,6 +2895,37 @@ async function startServer() {
     recentLogs: [],
   };
 
+  function loadPersistedCrawlState(): FullCrawlStatus {
+    try {
+      if (fs.existsSync(CRAWL_STATE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(CRAWL_STATE_PATH, 'utf-8')) as FullCrawlStatus;
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.state === 'running' || parsed.state === 'stopping') {
+            parsed.state = 'stopped';
+            parsed.lastError = `Server restart saat di page ${parsed.currentPage}. Klik Mulai Full Web Scrape dari page ${parsed.currentPage} untuk melanjutkan.`;
+          }
+          return { ...DEFAULT_CRAWL_STATE, ...parsed };
+        }
+      }
+    } catch {
+      // Ignore corrupt crawl state file
+    }
+    return { ...DEFAULT_CRAWL_STATE };
+  }
+
+  function persistCrawlState() {
+    try {
+      const dir = path.dirname(CRAWL_STATE_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(CRAWL_STATE_PATH, JSON.stringify(fullCrawlState), 'utf-8');
+    } catch {
+      // Ignore crawl state persistence error
+    }
+  }
+
+  let fullCrawlStopRequested = false;
+  let fullCrawlState: FullCrawlStatus = loadPersistedCrawlState();
+
   function pushCrawlLog(entry: FullCrawlLogItem) {
     fullCrawlState.recentLogs = [entry, ...fullCrawlState.recentLogs].slice(0, 40);
     fullCrawlState.updatedAt = new Date().toISOString();
@@ -2826,6 +2941,8 @@ async function startServer() {
   }) {
     const { listingBaseUrl, startPage, endPage, concurrency, skipExisting, fetchOptions } = params;
     const step = startPage >= endPage ? -1 : 1;
+    // Cap per-novel chapter concurrency cleanly during full crawl to avoid upstream 429/timeout bursts
+    const safeChapterConcurrency = Math.min(6, Math.max(1, concurrency));
 
     try {
       for (
@@ -2837,11 +2954,16 @@ async function startServer() {
 
         fullCrawlState.currentPage = page;
         fullCrawlState.updatedAt = new Date().toISOString();
+        persistCrawlState();
         const pageUrl = buildPaginatedListingUrl(listingBaseUrl, page);
 
         let listingNovels: { title: string; url: string; isCompletedHint: boolean }[] = [];
         try {
-          const pageData = await scrapeLatestReleaseListingPage(pageUrl, fetchOptions);
+          let pageData = await scrapeLatestReleaseListingPage(pageUrl, fetchOptions);
+          if (pageData.novels.length === 0) {
+            await new Promise((r) => setTimeout(r, 1200));
+            pageData = await scrapeLatestReleaseListingPage(pageUrl, fetchOptions);
+          }
           listingNovels = pageData.novels;
           fullCrawlState.novelsFoundOnPage = listingNovels.length;
         } catch (err) {
@@ -2860,6 +2982,8 @@ async function startServer() {
             message: fullCrawlState.lastError,
           });
           fullCrawlState.pagesProcessed++;
+          persistCrawlState();
+          await new Promise((r) => setTimeout(r, 1500));
           continue;
         }
 
@@ -2974,7 +3098,7 @@ async function startServer() {
 
             const batchResult =
               chaptersToFetch.length > 0
-                ? await scrapeChaptersBatch(chaptersToFetch, concurrency, fetchOptions)
+                ? await scrapeChaptersBatch(chaptersToFetch, safeChapterConcurrency, fetchOptions)
                 : { scraped: [], failedCount: 0, blockedCount: 0, durationMs: 1 };
 
             const now = new Date().toISOString();
@@ -3025,28 +3149,30 @@ async function startServer() {
 
             let addedCount = 0;
             let latestChapter: Chapter | null = null;
+            const crawlShardEntries: { chapterId: string; content: string[] }[] = [];
             for (const ch of batchResult.scraped) {
-              const dup = freshDb.chapters.some(
-                (existing) => existing.novelId === novel!.id && existing.number === ch.number
-              );
-              if (dup) continue;
+              if (existingChapterNums.has(ch.number)) continue;
+              existingChapterNums.add(ch.number);
+              const chId = `ch-${Date.now()}-${ch.number}-${Math.random().toString(36).slice(2, 5)}`;
               const newCh: Chapter = {
-                id: `ch-${Date.now()}-${ch.number}-${Math.random().toString(36).slice(2, 5)}`,
+                id: chId,
                 novelId: novel.id,
                 number: ch.number,
                 title: ch.title,
                 slug: slugify(`chapter-${ch.number}-${ch.title}`),
-                content: ch.paragraphs,
+                content: [],
                 wordCount: ch.paragraphs.join(' ').split(/\s+/).filter(Boolean).length,
                 status: 'published',
                 publishedAt: now,
                 views: 0,
                 sourceUrl: ch.sourceUrl,
               };
+              crawlShardEntries.push({ chapterId: chId, content: ch.paragraphs });
               freshDb.chapters.push(newCh);
               latestChapter = newCh;
               addedCount++;
             }
+            saveNovelChaptersBatch(novel.id, crawlShardEntries);
 
             if (addedCount > 0 && latestChapter) {
               freshDb.notifications.unshift(
@@ -3106,6 +3232,7 @@ async function startServer() {
               action: 'saved',
               message: shouldWatch ? 'Watchlist + DB' : 'DB Only (Completed)',
             });
+            persistCrawlState();
           } catch (err) {
             fullCrawlState.novelsFailed++;
             fullCrawlState.novelsProcessed++;
@@ -3122,13 +3249,16 @@ async function startServer() {
               action: 'failed',
               message: fullCrawlState.lastError,
             });
+            persistCrawlState();
+            await new Promise((r) => setTimeout(r, 800));
           }
 
-          await new Promise((r) => setTimeout(r, 80));
+          await new Promise((r) => setTimeout(r, 250));
         }
 
         fullCrawlState.pagesProcessed++;
         fullCrawlState.updatedAt = new Date().toISOString();
+        persistCrawlState();
       }
 
       fullCrawlState.state = fullCrawlStopRequested ? 'stopped' : 'completed';
@@ -3137,12 +3267,14 @@ async function startServer() {
       fullCrawlState.currentNovelTitle = undefined;
       fullCrawlState.currentNovelUrl = undefined;
       fullCrawlState.currentNovelStatus = undefined;
+      persistCrawlState();
     } catch (err) {
       fullCrawlState.state = 'failed';
       fullCrawlState.lastError =
         err instanceof Error ? err.message : 'Full web scrape terhenti karena error.';
       fullCrawlState.finishedAt = new Date().toISOString();
       fullCrawlState.updatedAt = fullCrawlState.finishedAt;
+      persistCrawlState();
     } finally {
       fullCrawlStopRequested = false;
     }
@@ -3337,27 +3469,33 @@ async function startServer() {
   // TailAdmin Dashboard Stats (Admin only)
   app.get('/api/dashboard/stats', requireAdmin, (_req, res) => {
     const db = getDb();
-    const publishedChapters = db.chapters.filter((c) => c.status === 'published');
-    const draftChapters = db.chapters.filter((c) => c.status === 'draft');
+    let publishedCount = 0;
+    let draftCount = 0;
+    const publishedByNovel = new Map<string, number>();
+    for (const c of db.chapters) {
+      if (c.status === 'published') {
+        publishedCount += 1;
+        publishedByNovel.set(c.novelId, (publishedByNovel.get(c.novelId) || 0) + 1);
+      } else {
+        draftCount += 1;
+      }
+    }
+    const authorById = new Map(db.authors.map((a) => [a.id, a]));
     const totalViews = db.novels.reduce((sum, n) => sum + n.views, 0);
     const unreadNotifications = db.notifications.filter((n) => !n.isRead).length;
 
     const topNovels = [...db.novels]
       .sort((a, b) => b.views - a.views)
       .slice(0, 6)
-      .map((n) => {
-        const author = db.authors.find((a) => a.id === n.authorId);
-        const count = publishedChapters.filter((c) => c.novelId === n.id).length;
-        return {
-          id: n.id,
-          slug: n.slug,
-          title: n.title,
-          authorName: author?.name || 'Author',
-          chapters: count,
-          views: n.views,
-          status: n.status,
-        };
-      });
+      .map((n) => ({
+        id: n.id,
+        slug: n.slug,
+        title: n.title,
+        authorName: authorById.get(n.authorId)?.name || 'Author',
+        chapters: publishedByNovel.get(n.id) || 0,
+        views: n.views,
+        status: n.status,
+      }));
 
     // 7-day activity chart derived from real chapter counts + base editorial curve
     const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3365,13 +3503,13 @@ async function startServer() {
     const dailyTraffic = labels.map((label, i) => ({
       label,
       reads: baseReads[i] + Math.round(totalViews * 0.002 * ((i % 3) + 1)),
-      releases: publishedChapters.length > 0 ? Math.max(1, (publishedChapters.length + i) % 5) : 0,
+      releases: publishedCount > 0 ? Math.max(1, (publishedCount + i) % 5) : 0,
     }));
 
     const stats: DashboardStats = {
       totalNovels: db.novels.length,
-      publishedChapters: publishedChapters.length,
-      draftChapters: draftChapters.length,
+      publishedChapters: publishedCount,
+      draftChapters: draftCount,
       totalViews,
       unreadNotifications,
       totalScraperJobs: db.scraperJobs.length,
@@ -3528,7 +3666,7 @@ async function startServer() {
     } else {
       ad.impressions += 1;
     }
-    saveDb(db);
+    scheduleSaveDb(db);
     res.json({ ok: true, impressions: ad.impressions, clicks: ad.clicks });
   });
 
@@ -3857,5 +3995,14 @@ async function startServer() {
     console.log(`KathaRealm server running on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('SIGINT', () => {
+  flushPendingDbSave();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  flushPendingDbSave();
+  process.exit(0);
+});
 
 startServer();

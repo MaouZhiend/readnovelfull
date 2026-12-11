@@ -1,19 +1,36 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
-import { AuthorProfileView } from './components/AuthorProfileView';
-import { AuthorWorkspaceModal } from './components/AuthorWorkspaceModal';
-import { ChapterReaderView } from './components/ChapterReaderView';
-import { DirectoryView } from './components/DirectoryView';
 import { Footer } from './components/Footer';
 import { HomePage } from './components/HomePage';
 import { Navbar, type AppRoute } from './components/Navbar';
 import { NotificationDrawer } from './components/NotificationDrawer';
-import { NovelDetailView } from './components/NovelDetailView';
 import { SeoHead } from './components/SeoHead';
 import { SkeletonHome } from './components/SkeletonHome';
-import { TailAdminDashboard } from './components/TailAdminDashboard';
-import { UserAccountView } from './components/UserAccountView';
-import { VipMembershipModal } from './components/VipMembershipModal';
+
+const AuthorProfileView = lazy(() =>
+  import('./components/AuthorProfileView').then((m) => ({ default: m.AuthorProfileView }))
+);
+const AuthorWorkspaceModal = lazy(() =>
+  import('./components/AuthorWorkspaceModal').then((m) => ({ default: m.AuthorWorkspaceModal }))
+);
+const ChapterReaderView = lazy(() =>
+  import('./components/ChapterReaderView').then((m) => ({ default: m.ChapterReaderView }))
+);
+const DirectoryView = lazy(() =>
+  import('./components/DirectoryView').then((m) => ({ default: m.DirectoryView }))
+);
+const NovelDetailView = lazy(() =>
+  import('./components/NovelDetailView').then((m) => ({ default: m.NovelDetailView }))
+);
+const TailAdminDashboard = lazy(() =>
+  import('./components/TailAdminDashboard').then((m) => ({ default: m.TailAdminDashboard }))
+);
+const UserAccountView = lazy(() =>
+  import('./components/UserAccountView').then((m) => ({ default: m.UserAccountView }))
+);
+const VipMembershipModal = lazy(() =>
+  import('./components/VipMembershipModal').then((m) => ({ default: m.VipMembershipModal }))
+);
 import type {
   AdItem,
   Author,
@@ -135,7 +152,7 @@ function routeToPath(route: AppRoute): string {
     case 'read':
       return `/read/${encodeURIComponent(route.slug)}/${route.chapterNumber}`;
     default:
-      return `/?page=${Math.max(1, route.page || 1)}`;
+      return route.page && route.page > 1 ? `/?page=${route.page}` : '/';
   }
 }
 
@@ -233,39 +250,34 @@ export default function App() {
   }, []);
 
   const isAdminView = route.view === 'admin';
+  const isAdminViewRef = useRef(isAdminView);
+  isAdminViewRef.current = isAdminView;
 
   const refreshAllData = useCallback(
     async (withHomeSkeleton = false, bypassCache = false) => {
       if (withHomeSkeleton) {
         setHomeLoading(true);
       }
-      const minSkeletonDelay = withHomeSkeleton
-        ? new Promise((resolve) => setTimeout(resolve, 420))
-        : Promise.resolve();
 
       try {
-        const useAdminNotifs = isAdminView && Boolean(getAdminToken());
-        const noCache = bypassCache || isAdminView;
-        const [novelsRes, authorsRes, notifRes, histRes, settingsRes, adsRes] =
-          await Promise.all([
-            api.getNovels({ noCache }),
-            api.getAuthors(noCache),
-            api.getNotifications(useAdminNotifs, useAdminNotifs),
-            api.getReadingHistory(),
-            api.getSettings(noCache),
-            api.getPublicAds(noCache),
-            minSkeletonDelay,
-          ]);
-        setNovels(novelsRes.novels);
-        setAuthors(authorsRes.authors);
+        const adminMode = isAdminViewRef.current;
+        const useAdminNotifs = adminMode && Boolean(getAdminToken());
+        const noCache = bypassCache || adminMode;
+        const [bootRes, notifRes, histRes] = await Promise.all([
+          api.getBootstrap(noCache),
+          api.getNotifications(useAdminNotifs, useAdminNotifs),
+          api.getReadingHistory(),
+        ]);
+        setNovels(bootRes.novels);
+        setAuthors(bootRes.authors);
         setNotifications(notifRes.notifications);
         setUnreadCount(notifRes.unreadCount);
-        setSettings(settingsRes.settings);
-        setAds(adsRes.ads);
-        setAdsEnabled(adsRes.adsEnabled);
+        setSettings(bootRes.settings);
+        setAds(bootRes.ads);
+        setAdsEnabled(bootRes.adsEnabled);
 
         if (!hasExplicitLangChoice) {
-          setLanguage(settingsRes.settings.defaultLanguage);
+          setLanguage(bootRes.settings.defaultLanguage);
         }
 
         const mergedMap = new Map<string, ReadingHistoryItem>();
@@ -283,12 +295,10 @@ export default function App() {
         );
         setHistory(merged);
       } finally {
-        if (withHomeSkeleton) {
-          setHomeLoading(false);
-        }
+        setHomeLoading(false);
       }
     },
-    [hasExplicitLangChoice, isAdminView]
+    [hasExplicitLangChoice]
   );
 
   useEffect(() => {
@@ -325,12 +335,16 @@ export default function App() {
         route.view === next.view &&
         (next.view === 'home' || next.view === 'directory');
       setRoute(next);
+      if (next.view === 'admin' && route.view !== 'admin') {
+        isAdminViewRef.current = true;
+        void refreshAllData(false, true);
+      }
       if (next.view !== 'read' && !isSamePaginatedView) {
         setLoadedChapterMeta(null);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
-    [route.view]
+    [route.view, refreshAllData]
   );
 
   const handleOpenAuth = useCallback((initialMode: 'login' | 'register' = 'login') => {
@@ -478,29 +492,37 @@ export default function App() {
           language={language}
           pageTitle="Administrator Panel"
         />
-        <TailAdminDashboard
-          initialTab={route.tab || 'overview'}
-          novels={novels}
-          authors={authors}
-          notifications={notifications}
-          settings={settings}
-          onSettingsUpdated={(nextSettings) => {
-            setSettings(nextSettings);
-            setAdsEnabled(nextSettings.adsEnabled);
-            if (!hasExplicitLangChoice) {
-              setLanguage(nextSettings.defaultLanguage);
-            }
-          }}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onOpenNotifications={() => setNotifOpen(true)}
-          onRefreshAll={() => refreshAllData(false, true)}
-          onNavigate={navigate}
-          onAdminAuthChange={(nextAdmin) => {
-            setAdminUser(nextAdmin);
-            void refreshAllData(false, true);
-          }}
-        />
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs font-medium text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+              Loading Administrator Panel...
+            </div>
+          }
+        >
+          <TailAdminDashboard
+            initialTab={route.tab || 'overview'}
+            novels={novels}
+            authors={authors}
+            notifications={notifications}
+            settings={settings}
+            onSettingsUpdated={(nextSettings) => {
+              setSettings(nextSettings);
+              setAdsEnabled(nextSettings.adsEnabled);
+              if (!hasExplicitLangChoice) {
+                setLanguage(nextSettings.defaultLanguage);
+              }
+            }}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenNotifications={() => setNotifOpen(true)}
+            onRefreshAll={() => refreshAllData(false, true)}
+            onNavigate={navigate}
+            onAdminAuthChange={(nextAdmin) => {
+              setAdminUser(nextAdmin);
+              void refreshAllData(false, true);
+            }}
+          />
+        </Suspense>
         <NotificationDrawer
           open={notifOpen}
           onClose={() => setNotifOpen(false)}
@@ -574,78 +596,86 @@ export default function App() {
             />
           ))}
 
-        {route.view === 'directory' && (
-          <DirectoryView
-            novels={novels}
-            history={history}
-            currentPage={route.page || 1}
-            onPageChange={(page) => navigate({ view: 'directory', page })}
-            onNavigate={navigate}
-            onToggleBookmark={handleToggleBookmark}
-            language={language}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="mx-auto max-w-[1280px] px-4 py-12 text-center text-xs font-medium text-slate-500 dark:text-slate-400">
+              Loading...
+            </div>
+          }
+        >
+          {route.view === 'directory' && (
+            <DirectoryView
+              novels={novels}
+              history={history}
+              currentPage={route.page || 1}
+              onPageChange={(page) => navigate({ view: 'directory', page })}
+              onNavigate={navigate}
+              onToggleBookmark={handleToggleBookmark}
+              language={language}
+            />
+          )}
 
-        {route.view === 'novel' && (
-          <NovelDetailView
-            slug={route.slug}
-            historyItem={historyBySlug.get(route.slug)}
-            currentUser={effectiveUser}
-            language={language}
-            onNavigate={navigate}
-            onBookmarkChanged={() => void refreshAllData(false)}
-            onRequireAuth={handleOpenAuth}
-          />
-        )}
+          {route.view === 'novel' && (
+            <NovelDetailView
+              slug={route.slug}
+              historyItem={historyBySlug.get(route.slug)}
+              currentUser={effectiveUser}
+              language={language}
+              onNavigate={navigate}
+              onBookmarkChanged={() => void refreshAllData(false)}
+              onRequireAuth={handleOpenAuth}
+            />
+          )}
 
-        {route.view === 'read' && (
-          <ChapterReaderView
-            slug={route.slug}
-            chapterNumber={route.chapterNumber}
-            globalTheme={theme}
-            historyItem={historyBySlug.get(route.slug)}
-            onHistorySaved={setHistory}
-            onNavigate={navigate}
-            language={language}
-            ads={ads}
-            adsEnabled={effectiveAdsEnabled}
-            currentUser={effectiveUser}
-            onRequireAuth={handleOpenAuth}
-            onChapterLoaded={setLoadedChapterMeta}
-          />
-        )}
+          {route.view === 'read' && (
+            <ChapterReaderView
+              slug={route.slug}
+              chapterNumber={route.chapterNumber}
+              globalTheme={theme}
+              historyItem={historyBySlug.get(route.slug)}
+              onHistorySaved={setHistory}
+              onNavigate={navigate}
+              language={language}
+              ads={ads}
+              adsEnabled={effectiveAdsEnabled}
+              currentUser={effectiveUser}
+              onRequireAuth={handleOpenAuth}
+              onChapterLoaded={setLoadedChapterMeta}
+            />
+          )}
 
-        {route.view === 'authors' && (
-          <AuthorProfileView
-            selectedAuthorId={route.selectedAuthorId}
-            onNavigate={navigate}
-            onAuthorsUpdated={() => void refreshAllData(false)}
-          />
-        )}
+          {route.view === 'authors' && (
+            <AuthorProfileView
+              selectedAuthorId={route.selectedAuthorId}
+              onNavigate={navigate}
+              onAuthorsUpdated={() => void refreshAllData(false)}
+            />
+          )}
 
-        {route.view === 'account' && (
-          <UserAccountView
-            initialTab={route.tab || 'followed'}
-            currentUser={effectiveUser}
-            novels={novels}
-            history={history}
-            language={language}
-            onChangeLanguage={handleChangeLanguage}
-            onNavigate={navigate}
-            onToggleBookmark={handleToggleBookmark}
-            onRemoveHistory={handleRemoveHistory}
-            onOpenAuth={handleOpenAuth}
-            onOpenVipModal={() => setVipModalOpen(true)}
-            onUserUpdated={(updatedUser) => {
-              if (updatedUser.role === 'admin') {
-                setAdminUser(updatedUser);
-              } else {
-                setCurrentUser(updatedUser);
-              }
-              void refreshAllData(false);
-            }}
-          />
-        )}
+          {route.view === 'account' && (
+            <UserAccountView
+              initialTab={route.tab || 'followed'}
+              currentUser={effectiveUser}
+              novels={novels}
+              history={history}
+              language={language}
+              onChangeLanguage={handleChangeLanguage}
+              onNavigate={navigate}
+              onToggleBookmark={handleToggleBookmark}
+              onRemoveHistory={handleRemoveHistory}
+              onOpenAuth={handleOpenAuth}
+              onOpenVipModal={() => setVipModalOpen(true)}
+              onUserUpdated={(updatedUser) => {
+                if (updatedUser.role === 'admin') {
+                  setAdminUser(updatedUser);
+                } else {
+                  setCurrentUser(updatedUser);
+                }
+                void refreshAllData(false);
+              }}
+            />
+          )}
+        </Suspense>
       </div>
 
       {/* Footer always stays mounted during homepage skeleton loading */}
@@ -678,33 +708,37 @@ export default function App() {
         }}
       />
 
-      <VipMembershipModal
-        open={vipModalOpen}
-        onClose={() => setVipModalOpen(false)}
-        currentUser={currentUser}
-        settings={settings}
-        language={language}
-        onRequireLogin={() => handleOpenAuth('login')}
-        onUpgraded={(user) => {
-          setCurrentUser(user);
-          void refreshAllData(false);
-        }}
-      />
+      <Suspense fallback={null}>
+        {vipModalOpen && (
+          <VipMembershipModal
+            open={vipModalOpen}
+            onClose={() => setVipModalOpen(false)}
+            currentUser={currentUser}
+            settings={settings}
+            language={language}
+            onRequireLogin={() => handleOpenAuth('login')}
+            onUpgraded={(user) => {
+              setCurrentUser(user);
+              void refreshAllData(false);
+            }}
+          />
+        )}
 
-      {currentUser && currentUser.role === 'author' && currentUser.status === 'active' && (
-        <AuthorWorkspaceModal
-          open={authorWorkspaceOpen}
-          user={currentUser}
-          novels={novels}
-          onClose={() => setAuthorWorkspaceOpen(false)}
-          onRefreshAll={() => refreshAllData(false)}
-          onUserUpdated={(updatedUser) => {
-            setCurrentUser(updatedUser);
-          }}
-          language={language}
-          onChangeLanguage={handleChangeLanguage}
-        />
-      )}
+        {currentUser && currentUser.role === 'author' && currentUser.status === 'active' && authorWorkspaceOpen && (
+          <AuthorWorkspaceModal
+            open={authorWorkspaceOpen}
+            user={currentUser}
+            novels={novels}
+            onClose={() => setAuthorWorkspaceOpen(false)}
+            onRefreshAll={() => refreshAllData(false)}
+            onUserUpdated={(updatedUser) => {
+              setCurrentUser(updatedUser);
+            }}
+            language={language}
+            onChangeLanguage={handleChangeLanguage}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

@@ -88,7 +88,117 @@ export interface DatabaseSchema {
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CHAPTERS_DIR = path.join(DATA_DIR, 'chapters');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
+
+const MAX_SHARD_CACHE = 48;
+const chapterShardCache = new Map<string, Record<string, string[]>>();
+
+function getChapterShardPath(novelId: string): string {
+  const safeId = novelId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(CHAPTERS_DIR, `${safeId}.json`);
+}
+
+function readNovelChapterShard(novelId: string): Record<string, string[]> {
+  const cached = chapterShardCache.get(novelId);
+  if (cached) {
+    // Refresh LRU order
+    chapterShardCache.delete(novelId);
+    chapterShardCache.set(novelId, cached);
+    return cached;
+  }
+
+  let data: Record<string, string[]> = {};
+  const shardPath = getChapterShardPath(novelId);
+  if (fs.existsSync(shardPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(shardPath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, string[]>;
+      }
+    } catch {
+      data = {};
+    }
+  }
+
+  if (chapterShardCache.size >= MAX_SHARD_CACHE) {
+    const oldest = chapterShardCache.keys().next().value;
+    if (oldest) chapterShardCache.delete(oldest);
+  }
+  chapterShardCache.set(novelId, data);
+  return data;
+}
+
+function writeNovelChapterShard(novelId: string, data: Record<string, string[]>): void {
+  if (!fs.existsSync(CHAPTERS_DIR)) {
+    fs.mkdirSync(CHAPTERS_DIR, { recursive: true });
+  }
+  if (chapterShardCache.size >= MAX_SHARD_CACHE && !chapterShardCache.has(novelId)) {
+    const oldest = chapterShardCache.keys().next().value;
+    if (oldest) chapterShardCache.delete(oldest);
+  }
+  chapterShardCache.set(novelId, data);
+
+  const shardPath = getChapterShardPath(novelId);
+  const tmpPath = `${shardPath}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
+  fs.renameSync(tmpPath, shardPath);
+}
+
+export function getChapterContent(
+  novelId: string,
+  chapterId: string,
+  inlineFallback?: string[]
+): string[] {
+  const shard = readNovelChapterShard(novelId);
+  const stored = shard[chapterId];
+  if (Array.isArray(stored) && stored.length > 0) {
+    return stored;
+  }
+  return Array.isArray(inlineFallback) ? inlineFallback : [];
+}
+
+export function saveChapterContent(
+  novelId: string,
+  chapterId: string,
+  content: string[]
+): void {
+  const shard = readNovelChapterShard(novelId);
+  shard[chapterId] = content;
+  writeNovelChapterShard(novelId, shard);
+}
+
+export function saveNovelChaptersBatch(
+  novelId: string,
+  entries: { chapterId: string; content: string[] }[]
+): void {
+  if (entries.length === 0) return;
+  const shard = readNovelChapterShard(novelId);
+  for (const item of entries) {
+    shard[item.chapterId] = item.content;
+  }
+  writeNovelChapterShard(novelId, shard);
+}
+
+export function deleteChapterContent(novelId: string, chapterId: string): void {
+  const shard = readNovelChapterShard(novelId);
+  if (chapterId in shard) {
+    delete shard[chapterId];
+    writeNovelChapterShard(novelId, shard);
+  }
+}
+
+export function deleteAllNovelChapterContents(novelId: string): void {
+  chapterShardCache.delete(novelId);
+  const shardPath = getChapterShardPath(novelId);
+  if (fs.existsSync(shardPath)) {
+    try {
+      fs.unlinkSync(shardPath);
+    } catch {
+      // Ignore unlink failure
+    }
+  }
+}
 
 function minutesAgo(mins: number): string {
   return new Date(Date.now() - mins * 60 * 1000).toISOString();
@@ -929,6 +1039,25 @@ export function getDb(): DatabaseSchema {
           ),
         };
       });
+      // Offload any inline chapter prose into per-novel shard files so db.json stays compact & fast
+      const chaptersByNovelToMigrate = new Map<string, { chapterId: string; content: string[] }[]>();
+      if (Array.isArray(parsed.chapters)) {
+        for (const ch of parsed.chapters) {
+          if (Array.isArray(ch.content) && ch.content.length > 0) {
+            const list = chaptersByNovelToMigrate.get(ch.novelId) || [];
+            list.push({ chapterId: ch.id, content: ch.content });
+            chaptersByNovelToMigrate.set(ch.novelId, list);
+            ch.content = [];
+            needsSave = true;
+          }
+        }
+      }
+      if (chaptersByNovelToMigrate.size > 0) {
+        for (const [novelId, entries] of chaptersByNovelToMigrate.entries()) {
+          saveNovelChaptersBatch(novelId, entries);
+        }
+      }
+
       if (needsSave) {
         saveDb(parsed);
       }
@@ -941,18 +1070,66 @@ export function getDb(): DatabaseSchema {
     }
   }
   cachedDb = createInitialData();
+  const initialMigrate = new Map<string, { chapterId: string; content: string[] }[]>();
+  for (const ch of cachedDb.chapters) {
+    if (Array.isArray(ch.content) && ch.content.length > 0) {
+      const list = initialMigrate.get(ch.novelId) || [];
+      list.push({ chapterId: ch.id, content: ch.content });
+      initialMigrate.set(ch.novelId, list);
+      ch.content = [];
+    }
+  }
+  for (const [novelId, entries] of initialMigrate.entries()) {
+    saveNovelChaptersBatch(novelId, entries);
+  }
   saveDb(cachedDb);
   return cachedDb;
 }
 
+let pendingSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSaveDb: DatabaseSchema | null = null;
+
 export function saveDb(db: DatabaseSchema): void {
   cachedDb = db;
+  if (pendingSaveTimer) {
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer = null;
+    pendingSaveDb = null;
+  }
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   const tmpPath = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf-8');
+  fs.writeFileSync(tmpPath, JSON.stringify(db), 'utf-8');
   fs.renameSync(tmpPath, DB_PATH);
+}
+
+export function scheduleSaveDb(db: DatabaseSchema, delayMs = 2500): void {
+  cachedDb = db;
+  pendingSaveDb = db;
+  if (pendingSaveTimer) return;
+  pendingSaveTimer = setTimeout(() => {
+    pendingSaveTimer = null;
+    const toWrite = pendingSaveDb;
+    pendingSaveDb = null;
+    if (!toWrite) return;
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const tmpPath = `${DB_PATH}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(toWrite), 'utf-8');
+      fs.renameSync(tmpPath, DB_PATH);
+    } catch {
+      // Ignore transient flush failure
+    }
+  }, delayMs);
+}
+
+export function flushPendingDbSave(): void {
+  if (pendingSaveTimer && pendingSaveDb) {
+    saveDb(pendingSaveDb);
+  }
 }
 
 export function slugify(input: string): string {

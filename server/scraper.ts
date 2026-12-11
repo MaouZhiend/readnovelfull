@@ -64,6 +64,9 @@ export function detectSupportedSite(hostname: string): SupportedSite | null {
   return null;
 }
 
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const validatedHostCache = new Map<string, number>();
+
 export async function validateExternalUrl(rawUrl: string): Promise<URL> {
   let parsed: URL;
   try {
@@ -98,6 +101,11 @@ export async function validateExternalUrl(rawUrl: string): Promise<URL> {
     throw new Error('Alamat IP private atau loopback diblokir.');
   }
 
+  const cachedUntil = validatedHostCache.get(hostname);
+  if (cachedUntil && cachedUntil > Date.now()) {
+    return parsed;
+  }
+
   try {
     const records = await dns.lookup(hostname, { all: true });
     if (!records.length) {
@@ -108,6 +116,7 @@ export async function validateExternalUrl(rawUrl: string): Promise<URL> {
         throw new Error('Hostname target mengarah ke alamat jaringan terbatas.');
       }
     }
+    validatedHostCache.set(hostname, Date.now() + DNS_CACHE_TTL_MS);
   } catch (err) {
     if (err instanceof Error && err.message.includes('terbatas')) {
       throw err;
@@ -203,31 +212,51 @@ async function fetchHtmlWithCurl(
 async function fetchHtml(
   url: string,
   options?: ScrapeFetchOptions,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  retries = 2
 ): Promise<{ html: string; status: number }> {
   const headers = buildRequestHeaders(options, extraHeaders);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    const html = await res.text();
-    if (!isBotBlocked(res.status, html)) {
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      const html = await res.text();
+      if (!isBotBlocked(res.status, html)) {
+        return { html, status: res.status };
+      }
+      // On upstream throttling (429/503), back off and retry instead of spawning curl storms
+      if ((res.status === 429 || res.status === 503) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+        continue;
+      }
+      // Fallback to curl HTTP/2 TLS stack only for 403/CF challenge
+      if (res.status === 403 || html.includes('cf-browser-verification')) {
+        const curlRes = await fetchHtmlWithCurl(url, headers);
+        if (curlRes && !isBotBlocked(curlRes.status, curlRes.html)) {
+          return curlRes;
+        }
+      }
       return { html, status: res.status };
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    // Fallback to curl HTTP/2 TLS stack (helps when running locally/VPS if Node undici TLS gets flagged)
-    const curlRes = await fetchHtmlWithCurl(url, headers);
-    if (curlRes && !isBotBlocked(curlRes.status, curlRes.html)) {
-      return curlRes;
-    }
-    return { html, status: res.status };
-  } finally {
-    clearTimeout(timer);
   }
+
+  throw lastError instanceof Error ? lastError : new Error('Gagal mengambil halaman target.');
 }
 
 function isBotBlocked(status: number, html: string): boolean {

@@ -387,6 +387,24 @@ export const api = {
     });
   },
 
+  getBootstrap(noCache = false) {
+    return request<{
+      novels: NovelWithMeta[];
+      authors: (Author & {
+        novelsCount: number;
+        totalChapters: number;
+        totalViews: number;
+      })[];
+      settings: SiteSettings;
+      adsEnabled: boolean;
+      ads: AdItem[];
+    }>('/api/bootstrap', {
+      preferAnyToken: true,
+      useCache: !noCache,
+      noCache,
+    });
+  },
+
   getNovels(params?: {
     q?: string;
     genre?: string;

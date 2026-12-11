@@ -89,7 +89,10 @@ export function setCachedEntry<T>(
   memoryCache.set(key, envelope);
 
   try {
-    localStorage.setItem(`${CACHE_PREFIX}${key}`, JSON.stringify(envelope));
+    const serialized = JSON.stringify(envelope);
+    if (serialized.length <= 220_000) {
+      localStorage.setItem(`${CACHE_PREFIX}${key}`, serialized);
+    }
   } catch {
     // Ignore storage quota exceeded
   }

@@ -477,7 +477,7 @@ export function TailAdminDashboard({
         setFullCrawlStatus(res.crawl);
         const processedDelta = res.crawl.novelsProcessed - lastCrawlProcessedRef.current;
         if (
-          processedDelta >= 3 ||
+          processedDelta >= 15 ||
           (res.crawl.state !== 'running' && res.crawl.state !== 'stopping')
         ) {
           lastCrawlProcessedRef.current = res.crawl.novelsProcessed;
@@ -487,7 +487,7 @@ export function TailAdminDashboard({
       } catch {
         // Ignore transient poll errors
       }
-    }, 1500);
+    }, 2500);
 
     return () => window.clearInterval(timer);
   }, [adminAuthed, fullCrawlStatus?.state]);
