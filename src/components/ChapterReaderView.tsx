@@ -865,6 +865,7 @@ export function ChapterReaderView({
           chapterId={chapter.id}
           currentUser={currentUser}
           language={language}
+          theme={readerTheme === 'dark' ? 'dark' : 'light'}
           onRequireAuth={onRequireAuth}
           readerMode
         />

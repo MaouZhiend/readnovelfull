@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type {
+  AdItem,
   Author,
   ChapterSummary,
   Novel,
@@ -16,6 +17,7 @@ import type {
   UserAccount,
 } from '../types';
 import { api, formatNumber, formatRelativeTime } from '../utils/api';
+import { AdSlotBanner } from './AdSlotBanner';
 import { CommentSection } from './CommentSection';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
@@ -25,6 +27,9 @@ interface NovelDetailViewProps {
   historyItem?: ReadingHistoryItem;
   currentUser: UserAccount | null;
   language: SiteLanguage;
+  theme?: 'light' | 'dark';
+  ads: AdItem[];
+  adsEnabled: boolean;
   onNavigate: (route: AppRoute) => void;
   onBookmarkChanged: () => void;
   onRequireAuth: (mode?: 'login' | 'register') => void;
@@ -35,6 +40,9 @@ export function NovelDetailView({
   historyItem,
   currentUser,
   language,
+  theme = 'light',
+  ads,
+  adsEnabled,
   onNavigate,
   onBookmarkChanged,
   onRequireAuth,
@@ -144,6 +152,14 @@ export function NovelDetailView({
         <ArrowLeft className="h-3.5 w-3.5" />
         Back to Latest Releases
       </button>
+
+      {/* Ad Slot Above Novel Info */}
+      <AdSlotBanner
+        slot="novel_info_top"
+        ads={ads}
+        adsEnabled={adsEnabled}
+        className="mb-6"
+      />
 
       {/* Novel Overview Header (FictionZone structure, zero-pill metadata) */}
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -262,6 +278,14 @@ export function NovelDetailView({
         </div>
       </section>
 
+      {/* Ad Slot Below Novel Info */}
+      <AdSlotBanner
+        slot="novel_info_bottom"
+        ads={ads}
+        adsEnabled={adsEnabled}
+        className="mt-6"
+      />
+
       {/* Chapter Index Section */}
       <section className="mt-8 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -351,6 +375,7 @@ export function NovelDetailView({
         novelId={novel.id}
         currentUser={currentUser}
         language={language}
+        theme={theme}
         onRequireAuth={onRequireAuth}
       />
     </main>

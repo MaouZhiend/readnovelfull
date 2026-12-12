@@ -339,6 +339,96 @@ function sanitizeExternalHttpUrl(raw?: string): string {
   }
 }
 
+const GOOGLE_RECAPTCHA_VERIFY_URL = 'https://www.google.com/recaptcha/api/siteverify';
+
+function getRecaptchaRuntimeConfig(): {
+  enabled: boolean;
+  misconfigured: boolean;
+  siteKey: string;
+} {
+  const siteKey = (process.env.RECAPTCHA_SITE_KEY || process.env.VITE_RECAPTCHA_SITE_KEY || '').trim();
+  const secretKey = (process.env.RECAPTCHA_SECRET_KEY || '').trim();
+  const hasSite = siteKey.length > 0;
+  const hasSecret = secretKey.length > 0;
+  return {
+    enabled: hasSite && hasSecret,
+    misconfigured: hasSite !== hasSecret,
+    siteKey: hasSite && hasSecret ? siteKey : '',
+  };
+}
+
+async function verifyRecaptchaToken(
+  req: express.Request,
+  rawToken: unknown
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const siteKey = (process.env.RECAPTCHA_SITE_KEY || process.env.VITE_RECAPTCHA_SITE_KEY || '').trim();
+  const secretKey = (process.env.RECAPTCHA_SECRET_KEY || '').trim();
+
+  if (!siteKey && !secretKey) {
+    return { ok: true };
+  }
+  if (!siteKey || !secretKey) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        'Konfigurasi Google reCAPTCHA di server belum lengkap. Pastikan RECAPTCHA_SITE_KEY dan RECAPTCHA_SECRET_KEY keduanya sudah diatur.',
+    };
+  }
+
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (token.length < 10 || token.length > 4096) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Silakan selesaikan verifikasi Google reCAPTCHA terlebih dahulu.',
+    };
+  }
+
+  const formBody = new URLSearchParams();
+  formBody.set('secret', secretKey);
+  formBody.set('response', token);
+
+  const clientIp = typeof req.ip === 'string' ? req.ip.trim() : '';
+  if (clientIp && clientIp.length <= 64) {
+    formBody.set('remoteip', clientIp);
+  }
+
+  try {
+    const verifyRes = await fetch(GOOGLE_RECAPTCHA_VERIFY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: formBody.toString(),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!verifyRes.ok) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Layanan verifikasi Google reCAPTCHA sedang tidak tersedia. Silakan coba lagi.',
+      };
+    }
+
+    const payload = (await verifyRes.json()) as { success?: boolean };
+    if (payload.success !== true) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Verifikasi Google reCAPTCHA gagal atau sudah kedaluwarsa. Silakan centang ulang.',
+      };
+    }
+
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Gagal menghubungi server verifikasi Google reCAPTCHA. Silakan coba lagi.',
+    };
+  }
+}
+
 function escapeHtmlAttr(str: string): string {
   return str
     .replace(/&/g, '&amp;')
@@ -853,6 +943,11 @@ async function startServer() {
     res.json({ user: toPublicUser(user) });
   });
 
+  app.get('/api/recaptcha/config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getRecaptchaRuntimeConfig());
+  });
+
   app.post('/api/auth/register', async (req, res) => {
     const db = getDb();
     if (!db.settings.allowRegistration) {
@@ -862,14 +957,21 @@ async function startServer() {
       return;
     }
 
-    const { name, email, password, role, specialty, bio } = req.body as {
+    const { name, email, password, role, specialty, bio, recaptchaToken } = req.body as {
       name?: string;
       email?: string;
       password?: string;
       role?: 'reader' | 'author';
       specialty?: string;
       bio?: string;
+      recaptchaToken?: string;
     };
+
+    const captcha = await verifyRecaptchaToken(req, recaptchaToken);
+    if (!captcha.ok) {
+      res.status(captcha.status).json({ error: captcha.error });
+      return;
+    }
 
     const cleanName = String(name || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -971,7 +1073,16 @@ async function startServer() {
 
   app.post('/api/auth/login', async (req, res) => {
     const db = getDb();
-    const { email, password } = req.body as { email?: string; password?: string };
+    const { email, password, recaptchaToken } = req.body as {
+      email?: string;
+      password?: string;
+      recaptchaToken?: string;
+    };
+    const captcha = await verifyRecaptchaToken(req, recaptchaToken);
+    if (!captcha.ok) {
+      res.status(captcha.status).json({ error: captcha.error });
+      return;
+    }
     const cleanEmail = String(email || '').trim().toLowerCase();
     const rawPassword = String(password || '');
 
@@ -1051,7 +1162,15 @@ async function startServer() {
       return;
     }
 
-    const { password } = req.body as { password?: string };
+    const { password, recaptchaToken } = req.body as {
+      password?: string;
+      recaptchaToken?: string;
+    };
+    const captcha = await verifyRecaptchaToken(req, recaptchaToken);
+    if (!captcha.ok) {
+      res.status(captcha.status).json({ error: captcha.error });
+      return;
+    }
     const cleanPass = String(password || '');
     if (cleanPass.length < 6) {
       res.status(400).json({ error: 'Administrator password must be at least 6 characters.' });
@@ -1083,7 +1202,15 @@ async function startServer() {
 
   app.post('/api/admin/auth/login', async (req, res) => {
     const db = getDb();
-    const { password } = req.body as { password?: string };
+    const { password, recaptchaToken } = req.body as {
+      password?: string;
+      recaptchaToken?: string;
+    };
+    const captcha = await verifyRecaptchaToken(req, recaptchaToken);
+    if (!captcha.ok) {
+      res.status(captcha.status).json({ error: captcha.error });
+      return;
+    }
     const candidate = String(password || '');
     const envPasscode = process.env.ADMIN_PASSCODE?.trim();
 
@@ -2681,7 +2808,7 @@ async function startServer() {
     res.json({ comments: list });
   });
 
-  app.post('/api/comments', requireAuth, (req: AuthenticatedRequest, res) => {
+  app.post('/api/comments', requireAuth, async (req: AuthenticatedRequest, res) => {
     if (!req.auth) {
       res.status(401).json({ error: 'Silakan masuk terlebih dahulu untuk berkomentar.' });
       return;
@@ -2691,12 +2818,19 @@ async function startServer() {
       return;
     }
 
-    const { targetType, novelId, chapterId, body } = req.body as {
+    const { targetType, novelId, chapterId, body, recaptchaToken } = req.body as {
       targetType?: 'novel' | 'chapter';
       novelId?: string;
       chapterId?: string;
       body?: string;
+      recaptchaToken?: string;
     };
+
+    const captcha = await verifyRecaptchaToken(req, recaptchaToken);
+    if (!captcha.ok) {
+      res.status(captcha.status).json({ error: captcha.error });
+      return;
+    }
 
     const cleanBody = String(body || '').trim();
     if (cleanBody.length < 2) {
@@ -4119,6 +4253,10 @@ async function startServer() {
     'home_section_bottom',
     'sidebar_rectangle',
     'in_feed_native',
+    'novel_info_top',
+    'novel_info_bottom',
+    'directory_below_filter',
+    'directory_above_pagination',
     'chapter_top',
     'chapter_bottom',
   ]);

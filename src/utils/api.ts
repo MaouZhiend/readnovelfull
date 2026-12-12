@@ -29,6 +29,12 @@ import {
   syncServerCacheVersion,
 } from './cache';
 
+export interface RecaptchaConfig {
+  enabled: boolean;
+  misconfigured: boolean;
+  siteKey: string;
+}
+
 const HISTORY_STORAGE_KEY = 'katharealm_scroll_history_v1';
 const THEME_STORAGE_KEY = 'katharealm_theme_v1';
 const LANG_STORAGE_KEY = 'katharealm_lang_v1';
@@ -311,6 +317,12 @@ export const api = {
     });
   },
 
+  getRecaptchaConfig() {
+    return request<RecaptchaConfig>('/api/recaptcha/config', {
+      noCache: true,
+    });
+  },
+
   register(payload: {
     name: string;
     email: string;
@@ -318,6 +330,7 @@ export const api = {
     role: 'reader' | 'author';
     specialty?: string;
     bio?: string;
+    recaptchaToken?: string;
   }) {
     return request<{ user: UserAccount; token: string; message: string }>(
       '/api/auth/register',
@@ -328,7 +341,7 @@ export const api = {
     );
   },
 
-  login(payload: { email: string; password: string }) {
+  login(payload: { email: string; password: string; recaptchaToken?: string }) {
     return request<{ user: UserAccount; token: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -358,17 +371,17 @@ export const api = {
     return res;
   },
 
-  claimAdmin(password: string) {
+  claimAdmin(password: string, recaptchaToken?: string) {
     return request<{ token: string; user: UserAccount }>('/api/admin/auth/claim', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, recaptchaToken }),
     });
   },
 
-  loginAdmin(password: string) {
+  loginAdmin(password: string, recaptchaToken?: string) {
     return request<{ token: string; user: UserAccount }>('/api/admin/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, recaptchaToken }),
     });
   },
 
@@ -837,6 +850,7 @@ export const api = {
     novelId: string;
     chapterId?: string;
     body: string;
+    recaptchaToken?: string;
   }) {
     return request<{ comment: CommentItem }>('/api/comments', {
       method: 'POST',

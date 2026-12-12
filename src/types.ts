@@ -10,6 +10,10 @@ export type AdSlotType =
   | 'home_section_bottom'
   | 'sidebar_rectangle'
   | 'in_feed_native'
+  | 'novel_info_top'
+  | 'novel_info_bottom'
+  | 'directory_below_filter'
+  | 'directory_above_pagination'
   | 'chapter_top'
   | 'chapter_bottom';
 

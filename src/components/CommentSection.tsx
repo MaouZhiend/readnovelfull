@@ -4,6 +4,7 @@ import { getStrings } from '../i18n';
 import type { CommentItem, SiteLanguage, UserAccount } from '../types';
 import { api, formatRelativeTime } from '../utils/api';
 import { AccountAvatar } from './AccountAvatar';
+import { RecaptchaWidget, type RecaptchaWidgetHandle } from './RecaptchaWidget';
 
 const COMMENT_EMOTICONS = [
   '😀', '😁', '😂', '🤣', '😊', '😍', '🥰',
@@ -18,6 +19,7 @@ interface CommentSectionProps {
   chapterId?: string;
   currentUser: UserAccount | null;
   language: SiteLanguage;
+  theme?: 'light' | 'dark';
   onRequireAuth: (mode?: 'login' | 'register') => void;
   readerMode?: boolean;
 }
@@ -28,6 +30,7 @@ export function CommentSection({
   chapterId,
   currentUser,
   language,
+  theme = 'light',
   onRequireAuth,
   readerMode = false,
 }: CommentSectionProps) {
@@ -38,6 +41,10 @@ export function CommentSection({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [recaptchaToken, setRecaptchaToken] = useState('');
+  const [recaptchaEnabled, setRecaptchaEnabled] = useState(false);
+  const [recaptchaMisconfigured, setRecaptchaMisconfigured] = useState(false);
+  const recaptchaRef = useRef<RecaptchaWidgetHandle | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const emojiContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -83,6 +90,14 @@ export function CommentSection({
       return;
     }
     if (!body.trim()) return;
+    if (recaptchaMisconfigured) {
+      setError('Konfigurasi Google reCAPTCHA di server belum lengkap.');
+      return;
+    }
+    if (recaptchaEnabled && !recaptchaToken) {
+      setError('Silakan centang verifikasi Google reCAPTCHA terlebih dahulu.');
+      return;
+    }
     setSubmitting(true);
     setError('');
     try {
@@ -91,10 +106,13 @@ export function CommentSection({
         novelId,
         chapterId,
         body: body.trim(),
+        recaptchaToken: recaptchaToken || undefined,
       });
       setComments((prev) => [res.comment, ...prev]);
       setBody('');
+      recaptchaRef.current?.reset();
     } catch (err) {
+      recaptchaRef.current?.reset();
       setError(err instanceof Error ? err.message : 'Failed to post comment.');
     } finally {
       setSubmitting(false);
@@ -180,6 +198,16 @@ export function CommentSection({
                 ? 'w-full rounded-lg border border-current/20 bg-transparent p-3 text-sm focus:border-indigo-500 focus:outline-none'
                 : 'w-full rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
             }
+          />
+
+          <RecaptchaWidget
+            ref={recaptchaRef}
+            theme={theme}
+            onTokenChange={setRecaptchaToken}
+            onConfigLoaded={(cfg) => {
+              setRecaptchaEnabled(cfg.enabled);
+              setRecaptchaMisconfigured(cfg.misconfigured);
+            }}
           />
 
           {error && (

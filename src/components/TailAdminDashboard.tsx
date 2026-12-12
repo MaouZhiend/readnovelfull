@@ -74,6 +74,7 @@ import { TRANSLATE_LANGUAGES } from '../utils/translateLanguages';
 import { AccountAvatar } from './AccountAvatar';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
+import { RecaptchaWidget, type RecaptchaWidgetHandle } from './RecaptchaWidget';
 
 type DashboardTab =
   | 'overview'
@@ -247,6 +248,10 @@ export function TailAdminDashboard({
   const [adminPasswordConfirm, setAdminPasswordConfirm] = useState('');
   const [adminAuthError, setAdminAuthError] = useState('');
   const [adminSubmitting, setAdminSubmitting] = useState(false);
+  const [adminRecaptchaToken, setAdminRecaptchaToken] = useState('');
+  const [adminRecaptchaEnabled, setAdminRecaptchaEnabled] = useState(false);
+  const [adminRecaptchaMisconfigured, setAdminRecaptchaMisconfigured] = useState(false);
+  const adminRecaptchaRef = useRef<RecaptchaWidgetHandle | null>(null);
 
   // Admin Data
   const [adminMe, setAdminMe] = useState<UserAccount | null>(null);
@@ -598,11 +603,23 @@ export function TailAdminDashboard({
       setAdminAuthError('Konfirmasi password tidak cocok.');
       return;
     }
+    if (adminRecaptchaMisconfigured) {
+      setAdminAuthError(
+        'Konfigurasi Google reCAPTCHA di server belum lengkap. Pastikan RECAPTCHA_SITE_KEY dan RECAPTCHA_SECRET_KEY sudah diatur.'
+      );
+      return;
+    }
+    if (adminRecaptchaEnabled && !adminRecaptchaToken) {
+      setAdminAuthError('Silakan centang verifikasi Google reCAPTCHA terlebih dahulu.');
+      return;
+    }
     setAdminSubmitting(true);
     try {
+      const tokenArg = adminRecaptchaToken || undefined;
       const res = adminConfigured
-        ? await api.loginAdmin(adminPassword)
-        : await api.claimAdmin(adminPassword);
+        ? await api.loginAdmin(adminPassword, tokenArg)
+        : await api.claimAdmin(adminPassword, tokenArg);
+      adminRecaptchaRef.current?.reset();
       setAdminToken(res.token);
       setSessionCacheScope('admin', res.user.id);
       setAdminPassword('');
@@ -610,6 +627,7 @@ export function TailAdminDashboard({
       setAdminAuthed(true);
       onAdminAuthChange?.(res.user);
     } catch (err) {
+      adminRecaptchaRef.current?.reset();
       setAdminAuthError(err instanceof Error ? err.message : 'Admin authentication failed.');
     } finally {
       setAdminSubmitting(false);
@@ -1630,6 +1648,16 @@ export function TailAdminDashboard({
                   />
                 </div>
               )}
+
+              <RecaptchaWidget
+                ref={adminRecaptchaRef}
+                theme={theme}
+                onTokenChange={setAdminRecaptchaToken}
+                onConfigLoaded={(cfg) => {
+                  setAdminRecaptchaEnabled(cfg.enabled);
+                  setAdminRecaptchaMisconfigured(cfg.misconfigured);
+                }}
+              />
 
               {adminAuthError && (
                 <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300">
@@ -4793,6 +4821,10 @@ export function TailAdminDashboard({
                       <option value="home_section_bottom">Below Filter Section (Di Bawah Section Filter)</option>
                       <option value="in_feed_native">In-Feed Native (After 2nd Novel)</option>
                       <option value="sidebar_rectangle">Sidebar Rectangle (Right Column)</option>
+                      <option value="novel_info_top">Novel Info Top (Di Atas Novel Info)</option>
+                      <option value="novel_info_bottom">Novel Info Bottom (Di Bawah Novel Info)</option>
+                      <option value="directory_below_filter">Directory Below Filter (Di Bawah Filter Direktori)</option>
+                      <option value="directory_above_pagination">Directory Above Navigation (Di Atas Navigasi Direktori)</option>
                       <option value="chapter_top">Chapter Top (Sebelum Isi Chapter)</option>
                       <option value="chapter_bottom">Chapter Bottom (Below Chapter Prose)</option>
                     </select>

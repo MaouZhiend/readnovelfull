@@ -675,6 +675,8 @@ export default function App() {
               onNavigate={navigate}
               onToggleBookmark={handleToggleBookmark}
               language={language}
+              ads={ads}
+              adsEnabled={effectiveAdsEnabled}
             />
           )}
 
@@ -684,6 +686,9 @@ export default function App() {
               historyItem={historyBySlug.get(route.slug)}
               currentUser={effectiveUser}
               language={language}
+              theme={theme}
+              ads={ads}
+              adsEnabled={effectiveAdsEnabled}
               onNavigate={navigate}
               onBookmarkChanged={() => void refreshAllData(false)}
               onRequireAuth={handleOpenAuth}
@@ -764,6 +769,7 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         initialMode={authModalMode}
+        theme={theme}
         onClose={() => setAuthModalOpen(false)}
         onAuthenticated={(user) => {
           setSessionCacheScope('user', user.id);

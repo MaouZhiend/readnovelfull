@@ -1,11 +1,13 @@
 import { BookOpen, Clock, PenTool, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { UserAccount } from '../types';
 import { api, setSessionCacheScope, setUserToken } from '../utils/api';
+import { RecaptchaWidget, type RecaptchaWidgetHandle } from './RecaptchaWidget';
 
 interface AuthModalProps {
   open: boolean;
   initialMode?: 'login' | 'register';
+  theme?: 'light' | 'dark';
   onClose: () => void;
   onAuthenticated: (user: UserAccount) => void;
 }
@@ -13,6 +15,7 @@ interface AuthModalProps {
 export function AuthModal({
   open,
   initialMode = 'login',
+  theme = 'light',
   onClose,
   onAuthenticated,
 }: AuthModalProps) {
@@ -23,9 +26,22 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [specialty, setSpecialty] = useState('');
   const [bio, setBio] = useState('');
+  const [recaptchaToken, setRecaptchaToken] = useState('');
+  const [recaptchaEnabled, setRecaptchaEnabled] = useState(false);
+  const [recaptchaMisconfigured, setRecaptchaMisconfigured] = useState(false);
+  const recaptchaRef = useRef<RecaptchaWidgetHandle | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setError('');
+      setInfoMessage('');
+      setRecaptchaToken('');
+    }
+  }, [open, initialMode]);
 
   if (!open) return null;
 
@@ -33,11 +49,28 @@ export function AuthModal({
     e.preventDefault();
     setError('');
     setInfoMessage('');
+
+    if (recaptchaMisconfigured) {
+      setError(
+        'Konfigurasi Google reCAPTCHA di server belum lengkap. Hubungi administrator.'
+      );
+      return;
+    }
+    if (recaptchaEnabled && !recaptchaToken) {
+      setError('Silakan centang verifikasi Google reCAPTCHA terlebih dahulu.');
+      return;
+    }
+
     setLoading(true);
 
     try {
       if (mode === 'login') {
-        const res = await api.login({ email, password });
+        const res = await api.login({
+          email,
+          password,
+          recaptchaToken: recaptchaToken || undefined,
+        });
+        recaptchaRef.current?.reset();
         setUserToken(res.token);
         setSessionCacheScope('user', res.user.id);
         onAuthenticated(res.user);
@@ -50,7 +83,9 @@ export function AuthModal({
           role,
           specialty: role === 'author' ? specialty : undefined,
           bio: role === 'author' ? bio : undefined,
+          recaptchaToken: recaptchaToken || undefined,
         });
+        recaptchaRef.current?.reset();
         setUserToken(res.token);
         setSessionCacheScope('user', res.user.id);
         onAuthenticated(res.user);
@@ -61,6 +96,7 @@ export function AuthModal({
         }
       }
     } catch (err) {
+      recaptchaRef.current?.reset();
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
       setLoading(false);
@@ -83,6 +119,7 @@ export function AuthModal({
                 setMode('login');
                 setError('');
                 setInfoMessage('');
+                recaptchaRef.current?.reset();
               }}
               className={`cursor-pointer rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
                 mode === 'login'
@@ -98,6 +135,7 @@ export function AuthModal({
                 setMode('register');
                 setError('');
                 setInfoMessage('');
+                recaptchaRef.current?.reset();
               }}
               className={`cursor-pointer rounded-md px-4 py-1.5 text-xs font-semibold transition-colors ${
                 mode === 'register'
@@ -261,6 +299,16 @@ export function AuthModal({
                 </div>
               </>
             )}
+
+            <RecaptchaWidget
+              ref={recaptchaRef}
+              theme={theme}
+              onTokenChange={setRecaptchaToken}
+              onConfigLoaded={(cfg) => {
+                setRecaptchaEnabled(cfg.enabled);
+                setRecaptchaMisconfigured(cfg.misconfigured);
+              }}
+            />
 
             {error && (
               <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300">

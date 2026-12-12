@@ -1,8 +1,9 @@
 import { ArrowUpDown, Bookmark, ChevronLeft, ChevronRight, Search, Star } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getStrings } from '../i18n';
-import type { NovelWithMeta, ReadingHistoryItem, SiteLanguage } from '../types';
+import type { AdItem, NovelWithMeta, ReadingHistoryItem, SiteLanguage } from '../types';
 import { formatNumber } from '../utils/api';
+import { AdSlotBanner } from './AdSlotBanner';
 import { CoverArt } from './CoverArt';
 import type { AppRoute } from './Navbar';
 
@@ -14,6 +15,8 @@ interface DirectoryViewProps {
   onNavigate: (route: AppRoute) => void;
   onToggleBookmark: (novelId: string) => void;
   language: SiteLanguage;
+  ads: AdItem[];
+  adsEnabled: boolean;
 }
 
 const DIRECTORY_PER_PAGE = 12;
@@ -40,6 +43,8 @@ export function DirectoryView({
   onNavigate,
   onToggleBookmark,
   language,
+  ads,
+  adsEnabled,
 }: DirectoryViewProps) {
   const t = getStrings(language);
   const [query, setQuery] = useState('');
@@ -183,6 +188,14 @@ export function DirectoryView({
         </div>
       </div>
 
+      {/* Ad Slot Below Filter */}
+      <AdSlotBanner
+        slot="directory_below_filter"
+        ads={ads}
+        adsEnabled={adsEnabled}
+        className="mb-8"
+      />
+
       {/* Cards Grid */}
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
         {paginatedNovels.map((novel) => {
@@ -280,6 +293,14 @@ export function DirectoryView({
           );
         })}
       </div>
+
+      {/* Ad Slot Above Directory Pagination */}
+      <AdSlotBanner
+        slot="directory_above_pagination"
+        ads={ads}
+        adsEnabled={adsEnabled}
+        className="mt-8"
+      />
 
       {/* Directory Pagination */}
       {filtered.length > 0 && (

@@ -3,6 +3,7 @@ import path from 'path';
 import type {
   AccountStatus,
   AdItem,
+  AdSlotType,
   Author,
   Chapter,
   CommentItem,
@@ -88,6 +89,7 @@ export interface DatabaseSchema {
   adminAvatarStyle?: DiceBearStyleId;
   adminAvatarSeed?: string;
   migratedAdSlotsV2?: boolean;
+  migratedAdSlotsV3?: boolean;
   settings: SiteSettings;
   ads: AdItem[];
   users: StoredUser[];
@@ -1047,6 +1049,74 @@ function createInitialData(): DatabaseSchema {
       clicks: 19,
       createdAt: hoursAgo(8),
     },
+    {
+      id: 'ad-novel-info-top-1',
+      name: 'Novel Page Top Banner',
+      slot: 'novel_info_top',
+      adFormat: 'banner',
+      title: 'Read Offline Anywhere with Our Companion Reader Guide',
+      description:
+        'Sync bookmarks, chapter progress, and instant release notifications across your devices.',
+      ctaLabel: 'Learn More',
+      targetUrl: 'https://example.com/reader-guide',
+      imageUrl: '',
+      scriptCode: '',
+      active: true,
+      impressions: 0,
+      clicks: 0,
+      createdAt: hoursAgo(4),
+    },
+    {
+      id: 'ad-novel-info-bottom-1',
+      name: 'Novel Page Below Info Banner',
+      slot: 'novel_info_bottom',
+      adFormat: 'banner',
+      title: 'Go VIP for Ad-Free Reading Across Every Series',
+      description:
+        'Support independent authors and enjoy distraction-free binge sessions on all chapters.',
+      ctaLabel: 'Upgrade VIP',
+      targetUrl: 'https://example.com/vip-membership',
+      imageUrl: '',
+      scriptCode: '',
+      active: true,
+      impressions: 0,
+      clicks: 0,
+      createdAt: hoursAgo(3),
+    },
+    {
+      id: 'ad-directory-filter-1',
+      name: 'Directory Below Filter Banner',
+      slot: 'directory_below_filter',
+      adFormat: 'banner',
+      title: 'Discover Trending Fantasy, Xianxia & Sci-Fi Releases',
+      description:
+        'Hand-curated webnovel picks updated every week for marathon readers.',
+      ctaLabel: 'Explore Picks',
+      targetUrl: 'https://example.com/trending-picks',
+      imageUrl: '',
+      scriptCode: '',
+      active: true,
+      impressions: 0,
+      clicks: 0,
+      createdAt: hoursAgo(2),
+    },
+    {
+      id: 'ad-directory-pagination-1',
+      name: 'Directory Above Pagination Banner',
+      slot: 'directory_above_pagination',
+      adFormat: 'banner',
+      title: 'Publish Your Original Webnovel & Reach Daily Readers',
+      description:
+        'Register an author account to upload chapters, build followers, and track series views.',
+      ctaLabel: 'Start Writing',
+      targetUrl: 'https://example.com/authors',
+      imageUrl: '',
+      scriptCode: '',
+      active: true,
+      impressions: 0,
+      clicks: 0,
+      createdAt: hoursAgo(1),
+    },
   ];
 
   const comments: CommentItem[] = [
@@ -1077,6 +1147,7 @@ function createInitialData(): DatabaseSchema {
   return {
     adminFollowedNovelIds: [],
     migratedAdSlotsV2: true,
+    migratedAdSlotsV3: true,
     settings,
     ads,
     users,
@@ -1161,6 +1232,22 @@ export function getDb(): DatabaseSchema {
           }
         }
         parsed.migratedAdSlotsV2 = true;
+        needsSave = true;
+      }
+      if (!parsed.migratedAdSlotsV3) {
+        const existingSlots = new Set(parsed.ads.map((a) => a.slot));
+        const v3Slots = new Set<AdSlotType>([
+          'novel_info_top',
+          'novel_info_bottom',
+          'directory_below_filter',
+          'directory_above_pagination',
+        ]);
+        for (const seedAd of defaults.ads) {
+          if (v3Slots.has(seedAd.slot) && !existingSlots.has(seedAd.slot)) {
+            parsed.ads.push(seedAd);
+          }
+        }
+        parsed.migratedAdSlotsV3 = true;
         needsSave = true;
       }
       const seededDailyById = new Map(defaults.novels.map((n) => [n.id, n.dailyViews]));
